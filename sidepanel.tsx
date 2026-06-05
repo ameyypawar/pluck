@@ -1,5 +1,5 @@
 /**
- * ListPick side panel — v1 entry point.
+ * Pluck side panel — v1 entry point.
  *
  * State machine: idle → detecting → preview → harvesting → exporting → done | empty
  *

@@ -1,5 +1,5 @@
 /**
- * Central configuration for all ListPick subsystems.
+ * Central configuration for all Pluck subsystems.
  * Change values here — never inline magic numbers in source.
  */
 
@@ -88,5 +88,5 @@ export const EXPORT_CONFIG = {
    * Template for the exported CSV filename.
    * Placeholders: {host}, {date} (YYYY-MM-DD).
    */
-  FILENAME_TEMPLATE: "listpick_{host}_{date}.csv"
+  FILENAME_TEMPLATE: "pluck_{host}_{date}.csv"
 } as const

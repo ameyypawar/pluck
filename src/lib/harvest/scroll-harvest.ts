@@ -1,5 +1,5 @@
 /**
- * Generic scroll-based harvest loop for ListPick.
+ * Generic scroll-based harvest loop for Pluck.
  *
  * Generalised from tubio's youtube-dom-scraper.ts playlist/channel scroll loop
  * (lines ~207-228).  The core logic is kept pure enough for unit testing: the

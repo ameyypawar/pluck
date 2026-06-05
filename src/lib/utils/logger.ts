@@ -1,5 +1,5 @@
 /**
- * Minimal dev-gated logger for ListPick.
+ * Minimal dev-gated logger for Pluck.
  *
  * Logs are compiled away in production builds — the condition on
  * `process.env.NODE_ENV` lets bundlers (esbuild/webpack) eliminate the calls
@@ -13,7 +13,7 @@
  */
 
 const IS_DEV = process.env.NODE_ENV !== "production"
-const PREFIX = "[ListPick]"
+const PREFIX = "[Pluck]"
 
 export const logger = {
   log(...args: unknown[]): void {

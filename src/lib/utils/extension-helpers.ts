@@ -1,5 +1,5 @@
 /**
- * Extension context helpers for ListPick.
+ * Extension context helpers for Pluck.
  *
  * Adapted from tubio/src/lib/utils/extension-helpers.ts — trimmed to the
  * subset actually used by steps 5 and 6: context validity check, a safe

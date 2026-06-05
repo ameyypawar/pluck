@@ -1,5 +1,5 @@
 /**
- * DOM highlight helpers for ListPick.
+ * DOM highlight helpers for Pluck.
  *
  * Injects a <style> tag to visually outline detected record elements and tags
  * them with a data attribute so they can be targeted by CSS.
@@ -8,11 +8,11 @@
  * data attribute — never touches text, images, or link hrefs.
  */
 
-const STYLE_ID = "listpick-highlight"
-const DATA_ATTR = "data-listpick"
+const STYLE_ID = "pluck-highlight"
+const DATA_ATTR = "data-pluck"
 
 /**
- * Adds `data-listpick` attributes to each element in `records` and injects
+ * Adds `data-pluck` attributes to each element in `records` and injects
  * a `<style>` tag that draws a visible outline around them.
  * Calling this again replaces the previous highlight set.
  */
@@ -36,7 +36,7 @@ export function highlightRecords(records: Element[]): void {
 }
 
 /**
- * Removes the highlight style tag and the `data-listpick` attribute from all
+ * Removes the highlight style tag and the `data-pluck` attribute from all
  * previously tagged elements.
  */
 export function clearHighlight(): void {

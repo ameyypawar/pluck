@@ -1,5 +1,5 @@
 /**
- * Discriminated-union message types for ListPick's chrome.runtime.sendMessage
+ * Discriminated-union message types for Pluck's chrome.runtime.sendMessage
  * protocol between the side panel, background service worker, and the
  * list-detector content script.
  *

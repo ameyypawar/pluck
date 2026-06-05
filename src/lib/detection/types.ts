@@ -1,5 +1,5 @@
 /**
- * Core domain types for ListPick's detection pipeline.
+ * Core domain types for Pluck's detection pipeline.
  *
  * FieldSpec and SelectorSource are v2 seams — they are defined here so the
  * detection layer can reference them even though manual-pick workflows are not

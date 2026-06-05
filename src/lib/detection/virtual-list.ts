@@ -1,5 +1,5 @@
 /**
- * Virtualised-list heuristic for ListPick.
+ * Virtualised-list heuristic for Pluck.
  *
  * Detects when a scroll container is using windowed/virtual rendering, where
  * only a small visible window of records is mounted in the DOM at any time and

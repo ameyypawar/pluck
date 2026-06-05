@@ -11,7 +11,7 @@ interface Props {
 export function Header({ onRedetect, onReset, showReset }: Props) {
   return (
     <header className="mb-4 flex items-center justify-between">
-      <h1 className="text-base font-semibold tracking-tight text-text">ListPick</h1>
+      <h1 className="text-base font-semibold tracking-tight text-text">Pluck</h1>
       <div className="flex items-center gap-3">
         {onRedetect && (
           <button

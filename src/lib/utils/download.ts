@@ -1,5 +1,5 @@
 /**
- * Browser download helpers for ListPick.
+ * Browser download helpers for Pluck.
  *
  * Adapted from tubio/src/lib/utils/download.ts — Blob + <a download> approach,
  * which works from extension side-panel pages that have a DOM context.

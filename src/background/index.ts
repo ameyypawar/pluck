@@ -1,5 +1,5 @@
 /**
- * ListPick background service worker.
+ * Pluck background service worker.
  *
  * Responsibilities (step 6 scope):
  *   1. Open the side panel when the action icon is clicked.

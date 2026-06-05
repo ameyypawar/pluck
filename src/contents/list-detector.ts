@@ -1,5 +1,5 @@
 /**
- * ListPick content script — list-detector.
+ * Pluck content script — list-detector.
  *
  * Injected into every page (run_at: document_idle). Receives messages from the
  * side panel (relayed via the background SW) and responds with serialisable
