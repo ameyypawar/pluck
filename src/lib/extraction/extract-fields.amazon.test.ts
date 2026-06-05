@@ -430,6 +430,88 @@ describe("source guard: no Amazon-specific hardcoded strings", () => {
       ).toBe(false)
     }
   })
+
+  it("score-signals.ts does not reference Amazon-specific strings", () => {
+    const src = readFileSync(
+      join(__dirname, "../detection/score-signals.ts"),
+      "utf8"
+    )
+    const forbidden = [
+      "a-offscreen",
+      "a-price-whole",
+      "M.R.P.",
+      "amazon",
+      "Amazon",
+      "asin",
+      "ASIN"
+    ]
+    for (const literal of forbidden) {
+      expect(
+        src.includes(literal),
+        `score-signals.ts must not contain "${literal}"`
+      ).toBe(false)
+    }
+  })
+
+  it("detect-records.ts does not reference Amazon-specific strings", () => {
+    const src = readFileSync(
+      join(__dirname, "../detection/detect-records.ts"),
+      "utf8"
+    )
+    const forbidden = ["amazon", "Amazon", "asin", "ASIN", "M.R.P."]
+    for (const literal of forbidden) {
+      expect(
+        src.includes(literal),
+        `detect-records.ts must not contain "${literal}"`
+      ).toBe(false)
+    }
+  })
+
+  it("accumulator.ts does not reference Amazon-specific strings outside STABLE_ID_ATTRS", () => {
+    const src = readFileSync(
+      join(__dirname, "../harvest/accumulator.ts"),
+      "utf8"
+    )
+    // data-asin is allowed ONLY inside the STABLE_ID_ATTRS array in config.ts
+    // accumulator.ts itself must NOT contain it as a literal branch
+    const forbidden = [
+      "amazon",
+      "Amazon",
+      // asin must not appear as a standalone literal — it lives in config.ts
+      '"asin"',
+      "'asin'"
+    ]
+    for (const literal of forbidden) {
+      expect(
+        src.includes(literal),
+        `accumulator.ts must not contain "${literal}"`
+      ).toBe(false)
+    }
+  })
+
+  it("data-asin appears only inside STABLE_ID_ATTRS in config.ts (not branched on elsewhere)", () => {
+    const configSrc = readFileSync(
+      join(__dirname, "../../constants/config.ts"),
+      "utf8"
+    )
+    // data-asin is present in STABLE_ID_ATTRS array — that's the only valid occurrence
+    expect(configSrc).toContain("data-asin")
+
+    // None of the new detection/harvest source files should contain "data-asin" as a literal
+    const newFiles = [
+      join(__dirname, "../detection/score-signals.ts"),
+      join(__dirname, "../detection/detect-records.ts"),
+      join(__dirname, "../harvest/accumulator.ts"),
+      join(__dirname, "../harvest/scroll-harvest.ts")
+    ]
+    for (const filePath of newFiles) {
+      const fileSrc = readFileSync(filePath, "utf8")
+      expect(
+        fileSrc.includes("data-asin"),
+        `${filePath.split("/").pop()} must not contain "data-asin" — it belongs only in config.ts STABLE_ID_ATTRS`
+      ).toBe(false)
+    }
+  })
 })
 
 // ---------------------------------------------------------------------------

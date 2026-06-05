@@ -86,3 +86,65 @@ export function isVirtualList(
   if (stableParams && hasStableCountVirtualSignature(stableParams)) return true
   return false
 }
+
+// ---------------------------------------------------------------------------
+// Three-state virtualization classifier
+// ---------------------------------------------------------------------------
+
+/** A single scroll-step sample for virtualization classification. */
+export interface ScrollSample {
+  /** Number of children of the candidate container at this step. */
+  childCount: number
+  /** document.documentElement.scrollHeight at this step. */
+  scrollHeight: number
+}
+
+/**
+ * Classifies the virtualization state of a scroll container from a series
+ * of {childCount, scrollHeight} samples collected during a scroll harvest.
+ *
+ *   "replacing"  — childCount stays roughly constant (variance ≤ STABLE_CHILD_VARIANCE)
+ *                  while scrollHeight grows significantly. Classic virtual/windowed
+ *                  renderer: rows are recycled, not appended.
+ *
+ *   "appending"  — both childCount and scrollHeight grow. Lazy-load appending.
+ *
+ *   "static"     — neither childCount nor scrollHeight changes meaningfully.
+ *
+ * Pure function; no DOM access; unit-testable without layout.
+ */
+export type VirtualizationState = import("./types").VirtualizationState
+
+/** Max child-count variance (as fraction of mean) to classify as "stable count". */
+const STABLE_CHILD_VARIANCE_FRAC = 0.15
+
+/** Min scrollHeight growth (px) required to call it "growing". */
+const MIN_SCROLL_GROWTH = 100
+
+export function classifyVirtualization(samples: ScrollSample[]): VirtualizationState {
+  if (samples.length < 2) return "static"
+
+  const firstChild = samples[0].childCount
+  const lastChild = samples[samples.length - 1].childCount
+  const firstHeight = samples[0].scrollHeight
+  const lastHeight = samples[samples.length - 1].scrollHeight
+
+  const heightGrew = lastHeight - firstHeight > MIN_SCROLL_GROWTH
+
+  // Check child-count stability across all samples
+  const childCounts = samples.map((s) => s.childCount)
+  const mean = childCounts.reduce((a, b) => a + b, 0) / childCounts.length
+  const maxDev = Math.max(...childCounts.map((c) => Math.abs(c - mean)))
+  const childStable = mean > 0 && maxDev / mean <= STABLE_CHILD_VARIANCE_FRAC
+
+  if (childStable && heightGrew) {
+    return "replacing"
+  }
+
+  const childGrew = lastChild > firstChild
+  if (childGrew && heightGrew) {
+    return "appending"
+  }
+
+  return "static"
+}
