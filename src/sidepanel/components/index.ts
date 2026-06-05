@@ -1,3 +1,5 @@
+export { CandidatePicker } from "./CandidatePicker"
 export { DetectionStatus } from "./DetectionStatus"
 export { ExportButton } from "./ExportButton"
+export { Header } from "./Header"
 export { PreviewTable } from "./PreviewTable"

@@ -95,6 +95,29 @@ export interface HarvestAndExtractResponse {
   table: ExtractionTable
   /** Number of scroll attempts performed (0 when `scroll` was false). */
   harvested: number
+  /**
+   * True when the content script detected a virtualised list pattern
+   * (position:absolute/transform:translateY rows, or stable row count with
+   * very large scrollHeight). The panel should warn the user that only
+   * on-screen rows were captured.
+   */
+  virtualList?: boolean
+}
+
+// --- HARVEST_PROGRESS (content script → panel, broadcast) -----------------
+
+/**
+ * Posted by the content script during a scroll harvest to report progress.
+ * The panel listens for this directly via chrome.runtime.onMessage.
+ * This is intentionally NOT relayed through the SW — it is a broadcast
+ * from the CS to any listening extension page.
+ */
+export interface HarvestProgressMessage {
+  type: "HARVEST_PROGRESS"
+  /** Number of scroll attempts completed so far. */
+  done: number
+  /** Maximum scroll attempts configured. */
+  total: number
 }
 
 // --- REQUEST_HOST_PERMISSION (panel → SW) ----------------------------------
@@ -140,5 +163,6 @@ export type RuntimeMessage =
   | ClearHighlightRequest
   | PreviewRequest
   | HarvestAndExtractRequest
+  | HarvestProgressMessage
   | RequestHostPermissionRequest
   | RelayToContentRequest

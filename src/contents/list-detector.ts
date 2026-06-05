@@ -11,18 +11,29 @@
  * HIGHLIGHT / PREVIEW / HARVEST_AND_EXTRACT messages can address candidates
  * by index without re-walking the DOM.
  *
- * SW relay pattern (step 6)
- * -------------------------
+ * SW relay pattern
+ * ----------------
  * The panel sends RELAY_TO_CONTENT to the SW, which unwraps the payload and
  * calls chrome.tabs.sendMessage to this script. The SW is transparent; this
  * script only needs to respond to the inner payload types.
  *
- * Scroll harvest
- * --------------
+ * Scroll harvest + progress reporting
+ * ------------------------------------
  * HARVEST_AND_EXTRACT with scroll:true runs the harvestByScroll loop here in
- * the content script (not the SW), keeping all DOM access local. Progress is
- * not streamed — the panel waits for the final response. For very long pages
- * this is fine within the default 10 s timeout used by sendTabMessageSafely.
+ * the content script (not the SW), keeping all DOM access local.
+ *
+ * Because a long scroll-harvest can outlive a single sendResponse window,
+ * the content script posts HARVEST_PROGRESS events via chrome.runtime.sendMessage
+ * so the panel can update a progress bar without relying on a single held
+ * response. The final HARVEST_AND_EXTRACT response is returned normally once
+ * scrolling is complete.
+ *
+ * Virtual-list detection
+ * ----------------------
+ * During scroll harvest, the content script checks for virtualised-list
+ * signatures (position:absolute rows, or stable record count with very large
+ * scrollHeight). If detected, the response includes `virtualList: true` so
+ * the panel can show an honest notice.
  */
 
 import type { PlasmoCSConfig } from "plasmo"
@@ -33,15 +44,18 @@ import { clearHighlight, highlightRecords } from "~src/lib/utils/highlight"
 import { logger } from "~src/lib/utils/logger"
 import type { DetectionResult } from "~src/lib/detection/types"
 import { detectRecords } from "~src/lib/detection/detect-records"
+import { hasCssVirtualSignature, hasStableCountVirtualSignature } from "~src/lib/detection/virtual-list"
 import type {
   CandidateSummary,
   ClearHighlightResponse,
   DetectResponse,
   HarvestAndExtractResponse,
+  HarvestProgressMessage,
   HighlightResponse,
   PreviewResponse
 } from "~src/types/messages"
 import { PREVIEW_ROW_LIMIT } from "~src/types/messages"
+import { HARVEST_CONFIG } from "~src/constants/config"
 
 // ---------------------------------------------------------------------------
 // Plasmo content script config
@@ -74,6 +88,19 @@ function summariseCandidates(result: DetectionResult): CandidateSummary[] {
 }
 
 // ---------------------------------------------------------------------------
+// Helper: post progress to the panel
+// ---------------------------------------------------------------------------
+
+function postHarvestProgress(done: number, total: number): void {
+  try {
+    const msg: HarvestProgressMessage = { type: "HARVEST_PROGRESS", done, total }
+    chrome.runtime.sendMessage(msg)
+  } catch {
+    // Ignore if extension context has been invalidated
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Message listener
 // ---------------------------------------------------------------------------
 
@@ -100,7 +127,7 @@ chrome.runtime.onMessage.addListener(
 
       const response: DetectResponse = { candidates, chosenIndex }
       sendResponse(response)
-      return false // synchronous response
+      return false
     }
 
     if (type === "HIGHLIGHT") {
@@ -123,7 +150,6 @@ chrome.runtime.onMessage.addListener(
     if (type === "PREVIEW") {
       const idx = message.candidateIndex as number
       if (!lastDetection || idx < 0 || idx >= lastDetection.candidates.length) {
-        // Re-detect if we have no cached result
         lastDetection = detectRecords(document.body)
       }
 
@@ -148,20 +174,52 @@ chrome.runtime.onMessage.addListener(
       // Async handler — must return true to keep the response channel open
       ;(async () => {
         let harvested = 0
+        let virtualList = false
+        const maxAttempts = HARVEST_CONFIG.MAX_SCROLL_ATTEMPTS
 
         if (scroll) {
-          // Use the currently chosen candidate's record count as the signal
+          // Sample the initial record count before scrolling for Signature B check
+          if (!lastDetection) {
+            lastDetection = detectRecords(document.body)
+          }
+          const countBefore = lastDetection?.candidates[idx]?.records.length ?? 0
+
           const result = await harvestByScroll(
             () => {
               const detected = detectRecords(document.body)
               lastDetection = detected
               const candidate = detected.candidates[idx]
               return candidate?.records.length ?? 0
+            },
+            {
+              maxAttempts,
+              onProgress: (done: number, total: number) => {
+                postHarvestProgress(done, total)
+              }
             }
           )
           harvested = result.attempts
-          // After scrolling, re-detect once more so lastDetection is fresh
+
+          // Re-detect one final time so lastDetection is fresh
           lastDetection = detectRecords(document.body)
+
+          const countAfter = lastDetection?.candidates[idx]?.records.length ?? 0
+
+          // Check virtual-list signatures
+          const candidate = lastDetection?.candidates[idx]
+          if (candidate) {
+            const cssVirtual = hasCssVirtualSignature(candidate.records)
+            const stableVirtual = hasStableCountVirtualSignature({
+              countBefore,
+              countAfter,
+              scrollHeight: document.documentElement.scrollHeight,
+              viewportHeight: window.innerHeight
+            })
+            virtualList = cssVirtual || stableVirtual
+            if (virtualList) {
+              logger.warn("HARVEST_AND_EXTRACT: virtual list detected")
+            }
+          }
         } else if (!lastDetection) {
           lastDetection = detectRecords(document.body)
         }
@@ -170,7 +228,8 @@ chrome.runtime.onMessage.addListener(
         if (!candidate) {
           const response: HarvestAndExtractResponse = {
             table: { columns: [], rows: [] },
-            harvested
+            harvested,
+            virtualList
           }
           sendResponse(response)
           return
@@ -180,10 +239,11 @@ chrome.runtime.onMessage.addListener(
         logger.log(
           "HARVEST_AND_EXTRACT",
           "harvested:", harvested,
-          "rows:", table.rows.length
+          "rows:", table.rows.length,
+          "virtual:", virtualList
         )
 
-        const response: HarvestAndExtractResponse = { table, harvested }
+        const response: HarvestAndExtractResponse = { table, harvested, virtualList }
         sendResponse(response)
       })()
 

@@ -22,6 +22,12 @@ export interface HarvestScrollOpts {
   maxAttempts?: number
   /** Milliseconds to wait between scroll attempts. */
   waitMs?: number
+  /**
+   * Called after each scroll attempt with the current attempt count and the
+   * configured maximum. Use to report progress to the UI without holding a
+   * single long-lived sendResponse channel open.
+   */
+  onProgress?: (done: number, total: number) => void
 }
 
 /** Result returned by `harvestByScroll`. */
@@ -53,6 +59,7 @@ export async function harvestByScroll(
 ): Promise<HarvestScrollResult> {
   const maxAttempts = opts.maxAttempts ?? HARVEST_CONFIG.MAX_SCROLL_ATTEMPTS
   const waitMs = opts.waitMs ?? HARVEST_CONFIG.SCROLL_WAIT_MS
+  const { onProgress } = opts
 
   let previousCount = -1
   let attempts = 0
@@ -73,6 +80,11 @@ export async function harvestByScroll(
     await sleep(waitMs)
 
     attempts++
+
+    // Report progress after each completed scroll attempt
+    if (onProgress) {
+      onProgress(attempts, maxAttempts)
+    }
   }
 
   return { attempts, finalCount: countFn() }
