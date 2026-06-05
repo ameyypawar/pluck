@@ -58,15 +58,13 @@ describe("buildTable — product-grid fixture", () => {
     expect(table.rows.length).toBe(5)
   })
 
-  it("includes at least a link column and a text column", () => {
+  it("includes a url column and a title column", () => {
     const doc = loadFixture("product-grid")
     const result = detectRecords(doc.body)
     const table = buildTable(result.chosen!.records)
     const keys = table.columns.map((c) => c.key)
-    const hasLink = keys.some((k) => k.startsWith("link_"))
-    const hasText = keys.some((k) => k.startsWith("text_"))
-    expect(hasLink).toBe(true)
-    expect(hasText).toBe(true)
+    expect(keys).toContain("url")
+    expect(keys).toContain("title")
   })
 })
 
@@ -78,13 +76,13 @@ describe("buildTable — job-board fixture", () => {
     expect(table.rows.length).toBe(5)
   })
 
-  it("contains link and text columns", () => {
+  it("contains url and title columns", () => {
     const doc = loadFixture("job-board")
     const result = detectRecords(doc.body)
     const table = buildTable(result.chosen!.records)
     const keys = table.columns.map((c) => c.key)
-    expect(keys.some((k) => k.startsWith("link_"))).toBe(true)
-    expect(keys.some((k) => k.startsWith("text_"))).toBe(true)
+    expect(keys).toContain("url")
+    expect(keys).toContain("title")
   })
 })
 
@@ -105,12 +103,12 @@ describe("buildTable — directory fixture", () => {
     expect(table.rows.length).toBe(5)
   })
 
-  it("includes link, text columns for directory entries", () => {
+  it("includes url and title columns for directory entries", () => {
     const doc = loadFixture("directory")
     const result = detectRecords(doc.body)
     const table = buildTable(result.chosen!.records)
     const keys = table.columns.map((c) => c.key)
-    expect(keys.some((k) => k.startsWith("link_"))).toBe(true)
-    expect(keys.some((k) => k.startsWith("text_"))).toBe(true)
+    expect(keys).toContain("url")
+    expect(keys).toContain("title")
   })
 })

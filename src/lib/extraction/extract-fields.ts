@@ -7,6 +7,15 @@
  */
 
 import type { ExtractedRow } from "./types"
+import {
+  canonicalUrl,
+  classifyLeaf,
+  collectHiddenPriceLeaves,
+  collectVisibleLeaves,
+  dedupeSubstrings,
+  pickPrices,
+  pickTitle
+} from "./classify-field"
 
 /**
  * Decodes HTML entities in a string using DOMParser, which complies with
@@ -61,71 +70,203 @@ function pickImageSrc(img: HTMLImageElement): string {
 }
 
 /**
+ * Returns the full visible text content of an anchor element, merging all
+ * visible descendant text. Used to reconstruct titles that are split across
+ * nested inline spans (e.g. brand + rest-of-title in separate children).
+ *
+ * Joins leaf texts with a single space when adjacent leaves do not already
+ * have a space boundary (handles <span>Brand</span><span>Model</span>).
+ */
+function anchorVisibleText(a: HTMLAnchorElement): string {
+  const leaves = collectVisibleLeaves(a)
+  if (leaves.length === 0) return ""
+  let result = leaves[0].text
+  for (let i = 1; i < leaves.length; i++) {
+    const prev = result
+    const next = leaves[i].text
+    // Insert space if neither end has one
+    if (prev.length > 0 && next.length > 0 && !/\s$/.test(prev) && !/^\s/.test(next)) {
+      result += " " + next
+    } else {
+      result += next
+    }
+  }
+  return result.trim()
+}
+
+/**
  * Extracts all meaningful fields from a single record element.
  *
- * Field discovery strategy (in order of priority):
- *   1. `a[href]` links   → key `link_N`, value = absolute URL
- *   2. `img`             → key `image_N`, value = best src (data-src / srcset / src)
- *   3. Remaining visible text containers (non-empty text not already covered)
- *      → key `text_N`
+ * Strategy:
+ *   1. Links  → resolve all hrefs, dedupe to one canonical `url`.
+ *   2. Images → first non-placeholder → `image`.
+ *   3. Text   → collect visible leaf nodes (skipping hidden/aria-hidden
+ *               duplicates), collapse self-doubled values and substring
+ *               redundancies, classify each by generic content pattern into
+ *               semantic keys: title / rating / review_count / bought /
+ *               price / list_price. Unknown leaves become text_0..text_N
+ *               fallback columns (capped).
  *
  * HTML entities in text values are decoded via `decodeEntities`.
+ * No DOM mutations. No vendor-specific selectors or class names.
  */
 export function extractRow(record: Element): ExtractedRow {
   const row: ExtractedRow = {}
 
-  // --- Links ---
-  const links = Array.from(record.querySelectorAll("a[href]")) as HTMLAnchorElement[]
-  links.forEach((a, i) => {
-    const href = resolveUrl(a.getAttribute("href") ?? "")
-    if (href) {
-      row[`link_${i}`] = href
-    }
-  })
+  // --- Links → single canonical url ---
+  const anchors = Array.from(
+    record.querySelectorAll("a[href]")
+  ) as HTMLAnchorElement[]
+  const hrefs = anchors
+    .map((a) => resolveUrl(a.getAttribute("href") ?? ""))
+    .filter(Boolean)
+  const canonical = canonicalUrl(hrefs)
+  if (canonical) row["url"] = canonical
 
-  // --- Images ---
+  // --- Images → single canonical image ---
   const images = Array.from(record.querySelectorAll("img")) as HTMLImageElement[]
-  images.forEach((img, i) => {
+  for (const img of images) {
     const src = pickImageSrc(img)
     if (src) {
-      row[`image_${i}`] = src
-    }
-  })
-
-  // --- Text blocks ---
-  // Walk direct and shallow children looking for text-bearing elements.
-  // We skip elements that only contain links/images already captured above.
-  const textEls = Array.from(
-    record.querySelectorAll(
-      "h1,h2,h3,h4,h5,h6,p,span,div,li,td,th,dt,dd,label,time,cite,address"
-    )
-  )
-
-  let textIndex = 0
-  for (const el of textEls) {
-    // Skip if this element contains only images or links (already captured)
-    const onlyMediaChildren =
-      el.children.length > 0 &&
-      Array.from(el.children).every(
-        (c) => c.tagName === "IMG" || c.tagName === "A"
-      )
-    if (onlyMediaChildren) continue
-
-    const raw = el.textContent?.trim() ?? ""
-    if (!raw) continue
-
-    const decoded = decodeEntities(raw)
-    if (!decoded) continue
-
-    // Avoid capturing deeply nested duplicates: skip if an ancestor already
-    // added the same text via a wider element
-    const key = `text_${textIndex}`
-    const alreadyCaptured = Object.values(row).includes(decoded)
-    if (!alreadyCaptured) {
-      row[key] = decoded
-      textIndex++
+      row["image"] = src
+      break
     }
   }
 
+  // --- Text classification ---
+  //
+  // First, try to extract the full title from anchors that contain inline text
+  // (brand + model split across child spans). This reconstructs "AuraWave
+  // Pulse 9000 Digital..." from <a><span>AuraWave</span><span> Pulse 9000...
+  // </span></a> before we run the leaf collector on the rest.
+  const titleFromAnchor = extractTitleFromAnchors(anchors)
+
+  // Collect visible leaves from the record
+  const rawLeaves = collectVisibleLeaves(record)
+  const leaves = dedupeSubstrings(rawLeaves)
+
+  // Classify each leaf
+  const priceLeaves: typeof leaves = []
+  const listPriceLeaves: typeof leaves = []
+  let ratingAssigned = false
+  let reviewCountAssigned = false
+  const textLeaves: typeof leaves = []
+  let boughtAssigned = false
+
+  // Track which leaves to skip (subsumed by anchor-reconstructed title)
+  const titleAnchorTexts = new Set<string>()
+  if (titleFromAnchor) {
+    // The leaf texts that together form the anchor title
+    for (const a of anchors) {
+      const aText = anchorVisibleText(a)
+      if (aText && titleFromAnchor.includes(aText)) {
+        collectVisibleLeaves(a).forEach((l) => titleAnchorTexts.add(l.text))
+      }
+    }
+  }
+
+  for (const leaf of leaves) {
+    const raw = leaf.text
+    const decoded = decodeEntities(raw)
+    if (!decoded) continue
+
+    // Skip leaf texts that are part of the title we already extracted from anchors
+    if (titleFromAnchor && titleAnchorTexts.has(raw)) continue
+
+    const kind = classifyLeaf(decoded)
+    if (kind === null) continue // junk fragment
+
+    if (kind === "rating" && !ratingAssigned) {
+      row["rating"] = decoded
+      ratingAssigned = true
+      continue
+    }
+
+    if (kind === "review_count" && ratingAssigned && !reviewCountAssigned) {
+      row["review_count"] = decoded
+      reviewCountAssigned = true
+      continue
+    }
+
+    if (kind === "bought" && !boughtAssigned) {
+      row["bought"] = decoded
+      boughtAssigned = true
+      continue
+    }
+
+    if (kind === "price") {
+      priceLeaves.push({ ...leaf, text: decoded })
+      continue
+    }
+
+    if (kind === "text" || kind === "review_count") {
+      textLeaves.push({ ...leaf, text: decoded })
+    }
+  }
+
+  // If no visible price leaves were found, try to recover from hidden/off-screen
+  // elements that hold the machine-readable price (a common a11y pattern where
+  // the clean value is in a visually-hidden span and the visible price is
+  // constructed from aria-hidden fragment spans).
+  const effectivePriceLeaves =
+    priceLeaves.length > 0
+      ? priceLeaves
+      : collectHiddenPriceLeaves(record).map((l) => ({
+          ...l,
+          text: decodeEntities(l.text)
+        }))
+
+  // Resolve primary price vs list price
+  const { price, listPrice } = pickPrices(effectivePriceLeaves)
+  if (price) row["price"] = price
+  if (listPrice) row["list_price"] = listPrice
+
+  // Title: prefer the anchor-reconstructed full title, else pick from text leaves
+  const titleLeafText = pickTitle(textLeaves)
+  const bestTitle = titleFromAnchor ?? titleLeafText
+  if (bestTitle) row["title"] = bestTitle
+
+  // Fallback: remaining text leaves that weren't promoted to a semantic field
+  // (capped at 4 to avoid runaway columns)
+  const MAX_TEXT_FALLBACK = 4
+  let textIdx = 0
+  for (const leaf of textLeaves) {
+    if (textIdx >= MAX_TEXT_FALLBACK) break
+    // Skip if this leaf's text matches the title or any already-assigned value
+    if (leaf.text === bestTitle) continue
+    if (Object.values(row).includes(leaf.text)) continue
+    row[`text_${textIdx}`] = leaf.text
+    textIdx++
+  }
+
   return row
+}
+
+/**
+ * Attempts to reconstruct a full product title from the record's anchor
+ * elements. An anchor that wraps multiple inline spans (brand + rest-of-title)
+ * will have its visible leaf texts merged here into one coherent string.
+ *
+ * Returns the best candidate title from anchors, or empty string if no
+ * anchor contains sufficient title-quality text.
+ */
+function extractTitleFromAnchors(anchors: HTMLAnchorElement[]): string {
+  const MIN_TITLE_CHARS = 8
+  const candidates: string[] = []
+
+  for (const a of anchors) {
+    const text = anchorVisibleText(a)
+    if (!text || text.length < MIN_TITLE_CHARS) continue
+    // Skip anchors whose text looks like a currency price
+    if (/[\p{Sc}]/u.test(text)) continue
+    // Skip anchors whose text is a rating
+    if (/out\s+of\s+\d+/i.test(text)) continue
+    candidates.push(text)
+  }
+
+  if (candidates.length === 0) return ""
+
+  // Pick longest (most specific — includes brand + model vs just model)
+  candidates.sort((a, b) => b.length - a.length)
+  return candidates[0]
 }

@@ -31,14 +31,14 @@ describe("decodeEntities", () => {
 })
 
 describe("extractRow — link extraction", () => {
-  it("extracts anchor hrefs as link_N keys", () => {
+  it("extracts anchor href as canonical url key", () => {
     const doc = new DOMParser().parseFromString(
       `<li><a href="/products/widget-a">Widget A</a></li>`,
       "text/html"
     )
     const li = doc.querySelector("li")!
     const row = extractRow(li)
-    expect(row["link_0"]).toContain("/products/widget-a")
+    expect(row["url"]).toContain("/products/widget-a")
   })
 })
 
@@ -50,7 +50,7 @@ describe("extractRow — image extraction", () => {
     )
     const li = doc.querySelector("li")!
     const row = extractRow(li)
-    expect(row["image_0"]).toBe("https://cdn.example.com/real.jpg")
+    expect(row["image"]).toBe("https://cdn.example.com/real.jpg")
   })
 
   it("falls back to src when data-src is absent", () => {
@@ -60,7 +60,7 @@ describe("extractRow — image extraction", () => {
     )
     const li = doc.querySelector("li")!
     const row = extractRow(li)
-    expect(row["image_0"]).toBe("https://cdn.example.com/photo.jpg")
+    expect(row["image"]).toBe("https://cdn.example.com/photo.jpg")
   })
 
   it("skips data-uri placeholder src", () => {
@@ -70,23 +70,22 @@ describe("extractRow — image extraction", () => {
     )
     const li = doc.querySelector("li")!
     const row = extractRow(li)
-    expect(row["image_0"]).toBeUndefined()
+    expect(row["image"]).toBeUndefined()
   })
 })
 
 describe("extractRow — product-grid fixture", () => {
-  it("extracts a link and price text from a product card", () => {
+  it("extracts a canonical url and price from a product card", () => {
     const doc = loadFixture("product-grid")
     const result = detectRecords(doc.body)
     const firstRecord = result.chosen!.records[0]
     const row = extractRow(firstRecord)
 
-    // Should have at least one link
-    expect(row["link_0"]).toBeTruthy()
-    // Should contain price text somewhere
-    const values = Object.values(row)
-    const hasPrice = values.some((v) => v.includes("$"))
-    expect(hasPrice).toBe(true)
+    // Should have a canonical url
+    expect(row["url"]).toBeTruthy()
+    // Should have a price field
+    expect(row["price"]).toBeTruthy()
+    expect(row["price"]).toContain("$")
   })
 })
 
