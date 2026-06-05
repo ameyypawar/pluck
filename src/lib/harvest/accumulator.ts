@@ -26,9 +26,12 @@ import type { ExtractionTable, ExtractedRow } from "~src/lib/extraction/types"
  * Returns a stable fingerprint string for a record element.
  *
  * Strategy:
- *   1. Check for a stable data-* attribute from STABLE_ID_ATTRS. If present,
- *      the fingerprint is `attrName:value` — unambiguous, O(1), works for
- *      records that are re-created as new DOM nodes (virtual list remount).
+ *   1. Check for a stable data-* attribute from STABLE_ID_ATTRS. If the
+ *      candidate id-attr value is found, use it — but guard against a
+ *      mislabeled "stable" attribute that is actually positional: if a
+ *      collision-check map is supplied and the same id-key already maps to
+ *      a different normalized text, fall back to the text fingerprint so
+ *      distinct records are never silently merged.
  *   2. Fall back to normalised text: lowercase, collapse whitespace runs to a
  *      single space, slice to FINGERPRINT_LEN chars.
  *
@@ -37,20 +40,43 @@ import type { ExtractionTable, ExtractedRow } from "~src/lib/extraction/types"
  */
 export function fingerprint(
   record: Element,
-  stableIdAttrs: readonly string[] = HARVEST_CONFIG.STABLE_ID_ATTRS
+  stableIdAttrs: readonly string[] = HARVEST_CONFIG.STABLE_ID_ATTRS,
+  /** Optional: pass the accumulator's idAttrTextMap to detect per-attr
+   *  collisions. Key = `attrName:value`, value = normalised text already seen. */
+  idAttrTextMap?: Map<string, string>
 ): string {
+  const rawText = record.textContent ?? ""
+  const normalizedText = rawText.toLowerCase().replace(/\s+/g, " ").trim()
+
   // Prefer stable data-* id
   for (const attr of stableIdAttrs) {
     const val = record.getAttribute(attr)
     if (val && val.trim().length > 0) {
-      return `${attr}:${val.trim()}`
+      const key = `${attr}:${val.trim()}`
+      // Collision guard: if a different normalized text is already mapped to
+      // this key, the attribute is not truly stable — fall through to text fp.
+      if (idAttrTextMap) {
+        const seenText = idAttrTextMap.get(key)
+        if (seenText === undefined) {
+          // First time we see this key — register it.
+          idAttrTextMap.set(key, normalizedText.slice(0, HARVEST_CONFIG.FINGERPRINT_LEN))
+          return key
+        }
+        const isSameRecord =
+          seenText === normalizedText.slice(0, HARVEST_CONFIG.FINGERPRINT_LEN)
+        if (!isSameRecord) {
+          // Collision: same attr value, different text — attribute is not stable.
+          // Fall through to text fingerprint.
+          break
+        }
+        return key
+      }
+      return key
     }
   }
 
   // Text-based fallback
-  const raw = record.textContent ?? ""
-  const normalized = raw.toLowerCase().replace(/\s+/g, " ").trim()
-  return normalized.slice(0, HARVEST_CONFIG.FINGERPRINT_LEN)
+  return normalizedText.slice(0, HARVEST_CONFIG.FINGERPRINT_LEN)
 }
 
 // ---------------------------------------------------------------------------
@@ -73,6 +99,11 @@ export function fingerprint(
  */
 export class HarvestAccumulator {
   private readonly store = new Map<string, ExtractedRow>()
+  /**
+   * Tracks the first normalised text seen for each `attrName:value` key so the
+   * collision guard in fingerprint() can detect positional-attribute reuse.
+   */
+  private readonly idAttrTextMap = new Map<string, string>()
 
   /** Number of unique records accumulated so far. */
   get size(): number {
@@ -84,7 +115,7 @@ export class HarvestAccumulator {
    * Idempotent: calling with the same fingerprint multiple times is a no-op.
    */
   add(record: Element): void {
-    const fp = fingerprint(record)
+    const fp = fingerprint(record, HARVEST_CONFIG.STABLE_ID_ATTRS, this.idAttrTextMap)
     if (this.store.has(fp)) return
     this.store.set(fp, extractRow(record))
   }

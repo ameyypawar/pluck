@@ -29,20 +29,37 @@ export const VIRTUAL_HEIGHT_RATIO = 10
  * Returns true when ≥50% of `records` use absolute positioning or a CSS
  * transform that includes `translateY`, which is the hallmark of a virtual
  * scroll recycler.
+ *
+ * Guards against partial environments (happy-dom, detached nodes, SSR) where
+ * window.getComputedStyle may be unavailable or return null.
  */
 export function hasCssVirtualSignature(records: Element[]): boolean {
   if (records.length === 0) return false
+
+  // Feature-detect getComputedStyle; return safe default if unavailable.
+  if (
+    typeof window === "undefined" ||
+    typeof window.getComputedStyle !== "function"
+  ) {
+    return false
+  }
 
   const threshold = Math.ceil(records.length * 0.5)
   let count = 0
 
   for (const el of records) {
-    const style = window.getComputedStyle(el)
-    const isAbsolute = style.position === "absolute"
-    const hasTranslateY = /translateY\s*\(/.test(style.transform)
-    if (isAbsolute || hasTranslateY) {
-      count++
-      if (count >= threshold) return true
+    try {
+      const style = window.getComputedStyle(el)
+      if (!style) continue
+      const isAbsolute = style.position === "absolute"
+      const hasTranslateY = /translateY\s*\(/.test(style.transform ?? "")
+      if (isAbsolute || hasTranslateY) {
+        count++
+        if (count >= threshold) return true
+      }
+    } catch {
+      // Detached node or restricted environment — skip this element.
+      continue
     }
   }
 
@@ -124,15 +141,22 @@ const MIN_SCROLL_GROWTH = 100
 export function classifyVirtualization(samples: ScrollSample[]): VirtualizationState {
   if (samples.length < 2) return "static"
 
-  const firstChild = samples[0].childCount
-  const lastChild = samples[samples.length - 1].childCount
-  const firstHeight = samples[0].scrollHeight
-  const lastHeight = samples[samples.length - 1].scrollHeight
+  // Filter out zero-count blip samples before classification so that a single
+  // empty harvest step (e.g. timing race during scroll) does not flip a real
+  // windowed list to 'static'. Retain at least 2 samples; if all are zero,
+  // fall through to 'static'.
+  const nonZero = samples.filter((s) => s.childCount > 0)
+  const effective = nonZero.length >= 2 ? nonZero : samples
+
+  const firstChild = effective[0].childCount
+  const lastChild = effective[effective.length - 1].childCount
+  const firstHeight = effective[0].scrollHeight
+  const lastHeight = effective[effective.length - 1].scrollHeight
 
   const heightGrew = lastHeight - firstHeight > MIN_SCROLL_GROWTH
 
-  // Check child-count stability across all samples
-  const childCounts = samples.map((s) => s.childCount)
+  // Check child-count stability across non-blip samples
+  const childCounts = effective.map((s) => s.childCount)
   const mean = childCounts.reduce((a, b) => a + b, 0) / childCounts.length
   const maxDev = Math.max(...childCounts.map((c) => Math.abs(c - mean)))
   const childStable = mean > 0 && maxDev / mean <= STABLE_CHILD_VARIANCE_FRAC

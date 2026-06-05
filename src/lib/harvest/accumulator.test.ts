@@ -8,6 +8,7 @@
 
 import { describe, expect, it } from "vitest"
 
+import { HARVEST_CONFIG } from "~src/constants/config"
 import { HarvestAccumulator, fingerprint } from "./accumulator"
 
 // ---------------------------------------------------------------------------
@@ -103,14 +104,15 @@ describe("HarvestAccumulator — same element idempotency", () => {
 // ---------------------------------------------------------------------------
 
 describe("HarvestAccumulator — unmount + remount idempotency", () => {
-  it("remounted element (new instance, same data-asin) is NOT double-counted", () => {
+  it("remounted element (new instance, same data-asin, same text) is NOT double-counted", () => {
     const acc = new HarvestAccumulator()
+    // Real remount: same record re-rendered as a new DOM node — same asin AND same text.
     const el1 = makeCardWithAsin("W001", "Seiko Watch")
-    const el2 = makeCardWithAsin("W001", "Seiko Watch — different instance")
+    const el2 = makeCardWithAsin("W001", "Seiko Watch")
     expect(el1).not.toBe(el2) // different DOM nodes
 
     acc.add(el1)
-    acc.add(el2) // same data-asin → same fingerprint → no-op
+    acc.add(el2) // same data-asin + same text → same fingerprint → no-op
     expect(acc.size).toBe(1)
   })
 
@@ -257,6 +259,83 @@ describe("HarvestAccumulator — countNewSince", () => {
     acc.add(makeCardWithAsin("W002", "Casio"))
     acc.add(makeCardWithAsin("W003", "Titan"))
     expect(acc.countNewSince(prev)).toBe(2)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// FIX 1 pin-tests: STABLE_ID_ATTRS must not contain positional attrs;
+// collision guard must keep distinct records alive.
+// ---------------------------------------------------------------------------
+
+describe("FIX 1: STABLE_ID_ATTRS — no positional/index attributes", () => {
+  const BANNED = ["data-index", "data-idx", "data-position", "data-row", "data-col", "data-i", "data-n", "data-key"]
+
+  it("STABLE_ID_ATTRS contains no positional/index attributes", () => {
+    for (const banned of BANNED) {
+      expect(HARVEST_CONFIG.STABLE_ID_ATTRS).not.toContain(banned)
+    }
+  })
+
+  it("data-asin is in STABLE_ID_ATTRS (unambiguous record-id)", () => {
+    expect(HARVEST_CONFIG.STABLE_ID_ATTRS).toContain("data-asin")
+  })
+})
+
+describe("FIX 1: fingerprint — collision guard", () => {
+  function makeWithDataIndex(index: string, text: string): Element {
+    const el = document.createElement("div")
+    el.setAttribute("data-index", index)
+    el.textContent = text
+    return el
+  }
+
+  it("same data-index='0' but DIFFERENT text → both survive (size===2)", () => {
+    // data-index is not in STABLE_ID_ATTRS, so fingerprint falls back to text
+    const acc = new HarvestAccumulator()
+    const el1 = makeWithDataIndex("0", "Seiko Automatic Watch")
+    const el2 = makeWithDataIndex("0", "Casio Digital Watch")
+    acc.add(el1)
+    acc.add(el2)
+    expect(acc.size).toBe(2)
+  })
+
+  it("same data-asin AND same text → dedupes to 1", () => {
+    const acc = new HarvestAccumulator()
+    const el1 = makeCardWithAsin("W001", "Seiko Watch")
+    const el2 = makeCardWithAsin("W001", "Seiko Watch")
+    acc.add(el1)
+    acc.add(el2)
+    expect(acc.size).toBe(1)
+  })
+
+  it("unmount+remount with same data-asin → still 1", () => {
+    const acc = new HarvestAccumulator()
+    const el1 = makeCardWithAsin("W001", "Seiko Watch")
+    acc.add(el1)
+    // Simulate remount: new element instance, same asin, same text
+    const el2 = makeCardWithAsin("W001", "Seiko Watch")
+    acc.add(el2)
+    expect(acc.size).toBe(1)
+  })
+
+  it("collision guard: same data-id but different text falls back to text fingerprint, keeping both records", () => {
+    // Simulate a mislabeled 'stable' attr that actually has the same value for two different records
+    const idMap = new Map<string, string>()
+    const el1 = document.createElement("div")
+    el1.setAttribute("data-id", "slot-0")
+    el1.textContent = "Product Alpha"
+    const el2 = document.createElement("div")
+    el2.setAttribute("data-id", "slot-0")
+    el2.textContent = "Product Beta"
+
+    const fp1 = fingerprint(el1, ["data-id"], idMap)
+    const fp2 = fingerprint(el2, ["data-id"], idMap)
+
+    // fp1 uses the id-attr key since it's the first seen
+    expect(fp1).toBe("data-id:slot-0")
+    // fp2 detects collision (same key, different text) → falls back to text
+    expect(fp2).not.toBe("data-id:slot-0")
+    expect(fp1).not.toBe(fp2) // distinct fingerprints → both survive
   })
 })
 

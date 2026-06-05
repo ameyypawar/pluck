@@ -56,18 +56,24 @@ export const HARVEST_CONFIG = {
   /** Max chars used for text-based fingerprinting (when no stable data-* attr). */
   FINGERPRINT_LEN: 120,
   /**
-   * Generic data-* attributes that provide a stable id for a record element.
-   * Checked in order; first match wins. These are a generic list — no
-   * single-vendor hardcoding. The fingerprinter uses them only when present.
+   * Generic data-* attributes that unambiguously identify a record (not a
+   * slot/position). Checked in order; first match wins.
+   *
+   * MUST NOT include positional/index attributes (data-index, data-idx,
+   * data-position, data-row, data-col, data-i, data-n, data-key) — virtual
+   * renderers (react-window, TanStack Virtual) rewrite those to the slot index,
+   * not the record identity, causing distinct records to collide on the same
+   * fingerprint key.
    */
   STABLE_ID_ATTRS: [
     "data-asin",
     "data-id",
-    "data-key",
     "data-sku",
-    "data-index",
-    "data-item-id",
-    "data-product-id"
+    "data-product-id",
+    "data-uuid",
+    "data-itemid",
+    "data-entity-id",
+    "data-item-id"
   ]
 } as const
 

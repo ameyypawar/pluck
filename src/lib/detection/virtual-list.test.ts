@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import {
+  classifyVirtualization,
   hasCssVirtualSignature,
   hasStableCountVirtualSignature,
   isVirtualList,
@@ -187,5 +188,125 @@ describe("isVirtualList", () => {
         viewportHeight: 800
       })
     ).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// FIX 2 pin-test: hasCssVirtualSignature — getComputedStyle unavailable
+// ---------------------------------------------------------------------------
+
+describe("hasCssVirtualSignature — FIX 2: getComputedStyle guard", () => {
+  it("returns false (not throws) when getComputedStyle is undefined", () => {
+    // Temporarily remove getComputedStyle from window
+    const orig = window.getComputedStyle
+    // @ts-expect-error intentionally sabotage for test
+    delete window.getComputedStyle
+
+    const doc = new DOMParser().parseFromString(
+      `<ul><li>A</li><li>B</li></ul>`,
+      "text/html"
+    )
+    const records = Array.from(doc.querySelectorAll("li"))
+
+    let result: boolean | undefined
+    expect(() => {
+      result = hasCssVirtualSignature(records)
+    }).not.toThrow()
+    expect(result).toBe(false)
+
+    // Restore
+    window.getComputedStyle = orig
+  })
+
+  it("returns false (not throws) when getComputedStyle throws for a detached node", () => {
+    const orig = window.getComputedStyle
+    vi.spyOn(window, "getComputedStyle").mockImplementation(() => {
+      throw new Error("The node is not attached to a document")
+    })
+
+    const el = document.createElement("div")
+    el.textContent = "detached"
+
+    let result: boolean | undefined
+    expect(() => {
+      result = hasCssVirtualSignature([el])
+    }).not.toThrow()
+    expect(result).toBe(false)
+
+    vi.restoreAllMocks()
+    window.getComputedStyle = orig
+  })
+})
+
+// ---------------------------------------------------------------------------
+// FIX 3 + FIX 4 pin-tests: classifyVirtualization
+// ---------------------------------------------------------------------------
+
+describe("classifyVirtualization — FIX 4: full coverage", () => {
+  it("returns 'static' for fewer than 2 samples", () => {
+    expect(classifyVirtualization([])).toBe("static")
+    expect(classifyVirtualization([{ childCount: 10, scrollHeight: 5000 }])).toBe("static")
+  })
+
+  it("classifies 'replacing' — childCount constant, scrollHeight grows", () => {
+    // react-window pattern: fixed 20-row window, page grows
+    const samples = [
+      { childCount: 20, scrollHeight: 5_000 },
+      { childCount: 20, scrollHeight: 10_000 },
+      { childCount: 20, scrollHeight: 15_000 },
+      { childCount: 21, scrollHeight: 20_000 }, // tiny dev (5%) within STABLE_CHILD_VARIANCE_FRAC=15%
+      { childCount: 20, scrollHeight: 25_000 }
+    ]
+    expect(classifyVirtualization(samples)).toBe("replacing")
+  })
+
+  it("classifies 'appending' — childCount grows, scrollHeight grows", () => {
+    const samples = [
+      { childCount: 10, scrollHeight: 2_000 },
+      { childCount: 20, scrollHeight: 4_000 },
+      { childCount: 30, scrollHeight: 6_000 },
+      { childCount: 40, scrollHeight: 8_000 }
+    ]
+    expect(classifyVirtualization(samples)).toBe("appending")
+  })
+
+  it("classifies 'static' — neither childCount nor scrollHeight changes", () => {
+    const samples = [
+      { childCount: 15, scrollHeight: 3_000 },
+      { childCount: 15, scrollHeight: 3_010 }, // growth < MIN_SCROLL_GROWTH(100)
+      { childCount: 15, scrollHeight: 3_020 }
+    ]
+    expect(classifyVirtualization(samples)).toBe("static")
+  })
+
+  it("FIX 3: single zero-count blip does NOT flip a 'replacing' list to 'static'", () => {
+    // One frame with childCount=0 (timing race / empty harvest step)
+    const samples = [
+      { childCount: 20, scrollHeight: 5_000 },
+      { childCount: 20, scrollHeight: 10_000 },
+      { childCount: 0,  scrollHeight: 12_000 }, // blip
+      { childCount: 20, scrollHeight: 15_000 },
+      { childCount: 20, scrollHeight: 20_000 }
+    ]
+    expect(classifyVirtualization(samples)).toBe("replacing")
+  })
+
+  it("FIX 3: single zero-count blip does NOT flip an 'appending' list to wrong state", () => {
+    const samples = [
+      { childCount: 10, scrollHeight: 2_000 },
+      { childCount: 0,  scrollHeight: 3_000 }, // blip
+      { childCount: 20, scrollHeight: 4_000 },
+      { childCount: 30, scrollHeight: 6_000 }
+    ]
+    expect(classifyVirtualization(samples)).toBe("appending")
+  })
+
+  it("falls back to original samples when all are zero-count (returns static)", () => {
+    const samples = [
+      { childCount: 0, scrollHeight: 5_000 },
+      { childCount: 0, scrollHeight: 10_000 }
+    ]
+    // All zero → nonZero.length < 2 → use original → mean=0 → childStable false; childGrew false → static
+    expect(classifyVirtualization(samples)).toBe("static")
   })
 })

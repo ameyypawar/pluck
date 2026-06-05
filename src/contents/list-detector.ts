@@ -300,7 +300,12 @@ chrome.runtime.onMessage.addListener(
           // Fallback: also check CSS virtual signature
           const candidate = lastDetection?.candidates[idx]
           if (candidate) {
-            const cssVirtual = hasCssVirtualSignature(candidate.records)
+            let cssVirtual = false
+            try {
+              cssVirtual = hasCssVirtualSignature(candidate.records)
+            } catch {
+              // Defensive: getComputedStyle unavailable or node detached
+            }
             const stableVirtual = hasStableCountVirtualSignature({
               countBefore,
               countAfter,
