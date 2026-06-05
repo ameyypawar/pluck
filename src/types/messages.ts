@@ -11,6 +11,7 @@
  * script serialises results to plain data before returning.
  */
 
+import type { VirtualizationState } from "~src/lib/detection/types"
 import type { ExtractionTable } from "~src/lib/extraction/types"
 
 // ---------------------------------------------------------------------------
@@ -27,8 +28,24 @@ export interface CandidateSummary {
   recordCount: number
   /** Composite quality score (higher is better). */
   score: number
-  /** Preview text sampled from the first record. */
+  /** Preview text sampled from the first record (raw; kept for back-compat). */
   sampleText: string
+  /**
+   * Inferred field/column names from buildTable on a small sample of the
+   * candidate's records. Used to build human-readable picker labels.
+   * e.g. ["title","price","image"] for a product grid.
+   */
+  fields: string[]
+  /**
+   * A real content sample from the title-ish field of the first record.
+   * e.g. "Seiko Men's Collection Analog Black Dial..." for a product card.
+   */
+  contentSample: string
+  /**
+   * Stable candidate identity string. Allows the panel to address a candidate
+   * by id rather than by positional index when re-detecting.
+   */
+  candidateId: string
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +119,12 @@ export interface HarvestAndExtractResponse {
    * on-screen rows were captured.
    */
   virtualList?: boolean
+  /**
+   * Three-state virtualization classification from the accumulating harvest.
+   * "replacing" → virtual/windowed renderer; "appending" → lazy-load append;
+   * "static" → finite static list. Absent for non-scroll harvests.
+   */
+  virtualizationState?: VirtualizationState
 }
 
 // --- HARVEST_PROGRESS (content script → panel, broadcast) -----------------

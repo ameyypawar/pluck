@@ -38,7 +38,34 @@ export interface RecordCandidate {
   depth: number
   /** Preview text sampled from the first record. */
   sampleText: string
+  /**
+   * Inferred column/field names from buildTable on a small sample.
+   * Populated in the content script after detection; empty array before enrichment.
+   */
+  fields: string[]
+  /**
+   * Human-readable content sample from the title-ish field of the first record.
+   * Populated in the content script after detection; empty string before enrichment.
+   */
+  contentSample: string
+  /**
+   * Stable identity string for this candidate. Built from container structure +
+   * signature so HIGHLIGHT/PREVIEW/HARVEST can resolve a candidate by id
+   * rather than by positional array index.
+   */
+  candidateId: string
 }
+
+/**
+ * Three-state virtualization classification derived from child-count vs
+ * scrollHeight samples collected during an accumulating scroll harvest.
+ *
+ *   "appending"  — DOM nodes grow and are retained as you scroll
+ *   "replacing"  — child count stays roughly constant while scrollHeight grows
+ *                  (classic virtual/windowed renderer)
+ *   "static"     — neither pattern detected (finite static list)
+ */
+export type VirtualizationState = "appending" | "replacing" | "static"
 
 /** The final result returned by `detectRecords`. */
 export interface DetectionResult {

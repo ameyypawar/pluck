@@ -39,12 +39,17 @@
 import type { PlasmoCSConfig } from "plasmo"
 
 import { buildTable } from "~src/lib/extraction/infer-columns"
-import { harvestByScroll } from "~src/lib/harvest/scroll-harvest"
+import { HarvestAccumulator } from "~src/lib/harvest/accumulator"
+import { harvestAccumulating, harvestByScroll } from "~src/lib/harvest/scroll-harvest"
 import { clearHighlight, highlightRecords } from "~src/lib/utils/highlight"
 import { logger } from "~src/lib/utils/logger"
 import type { DetectionResult } from "~src/lib/detection/types"
 import { detectRecords } from "~src/lib/detection/detect-records"
-import { hasCssVirtualSignature, hasStableCountVirtualSignature } from "~src/lib/detection/virtual-list"
+import {
+  classifyVirtualization,
+  hasCssVirtualSignature,
+  hasStableCountVirtualSignature
+} from "~src/lib/detection/virtual-list"
 import type {
   CandidateSummary,
   ClearHighlightResponse,
@@ -74,6 +79,56 @@ export const config: PlasmoCSConfig = {
 let lastDetection: DetectionResult | null = null
 
 // ---------------------------------------------------------------------------
+// Helper: enrich a candidate with fields + contentSample + candidateId
+// ---------------------------------------------------------------------------
+
+const ENRICH_SAMPLE_SIZE = 5
+
+/**
+ * Generates a stable candidate identity string from the container's structural
+ * path and record count. Used to resolve candidates by id after re-detection
+ * rather than relying on positional array index.
+ */
+function buildCandidateId(c: import("~src/lib/detection/types").RecordCandidate): string {
+  // Walk up to 4 ancestors to build a path fragment
+  const parts: string[] = []
+  let el: Element | null = c.container
+  let hops = 0
+  while (el && hops < 4) {
+    const tag = el.tagName.toLowerCase()
+    const cls = (el.getAttribute("class") ?? "").split(/\s+/).filter(Boolean).join("-")
+    const id = el.getAttribute("id") ?? ""
+    parts.unshift(`${tag}${id ? "#" + id : ""}${cls ? "." + cls : ""}`)
+    el = el.parentElement
+    hops++
+  }
+  return `${parts.join(">")}|${c.signature}|${c.records.length}`
+}
+
+/**
+ * Enriches a candidate in-place with inferred fields, a real content sample,
+ * and a stable candidateId. Runs buildTable on a small sample to avoid
+ * performance impact from full-table extraction at detection time.
+ */
+function enrichCandidate(
+  c: import("~src/lib/detection/types").RecordCandidate
+): void {
+  const sample = c.records.slice(0, ENRICH_SAMPLE_SIZE)
+  const table = buildTable(sample)
+
+  c.fields = table.columns.map((col) => col.key)
+  // Best content sample: prefer title field, fall back to url, then any non-empty value
+  const firstRow = table.rows[0] ?? {}
+  c.contentSample =
+    firstRow["title"] ||
+    firstRow["url"] ||
+    Object.values(firstRow).find((v) => v && v.length > 0) ||
+    c.sampleText.slice(0, 80)
+
+  c.candidateId = buildCandidateId(c)
+}
+
+// ---------------------------------------------------------------------------
 // Helper: summarise candidates without exposing DOM nodes
 // ---------------------------------------------------------------------------
 
@@ -83,7 +138,10 @@ function summariseCandidates(result: DetectionResult): CandidateSummary[] {
     signature: c.signature,
     recordCount: c.records.length,
     score: c.score,
-    sampleText: c.sampleText
+    sampleText: c.sampleText,
+    fields: c.fields ?? [],
+    contentSample: c.contentSample ?? "",
+    candidateId: c.candidateId ?? ""
   }))
 }
 
@@ -117,6 +175,10 @@ chrome.runtime.onMessage.addListener(
 
     if (type === "DETECT") {
       lastDetection = detectRecords(document.body)
+      // Enrich each candidate with inferred fields + content sample + stable id
+      for (const c of lastDetection.candidates) {
+        enrichCandidate(c)
+      }
       const candidates = summariseCandidates(lastDetection)
       const chosenIndex =
         lastDetection.chosen !== null
@@ -175,37 +237,67 @@ chrome.runtime.onMessage.addListener(
       ;(async () => {
         let harvested = 0
         let virtualList = false
+        let virtualizationState: import("~src/lib/detection/types").VirtualizationState = "static"
         const maxAttempts = HARVEST_CONFIG.MAX_SCROLL_ATTEMPTS
 
         if (scroll) {
-          // Sample the initial record count before scrolling for Signature B check
           if (!lastDetection) {
             lastDetection = detectRecords(document.body)
+            for (const c of lastDetection.candidates) enrichCandidate(c)
           }
           const countBefore = lastDetection?.candidates[idx]?.records.length ?? 0
 
-          const result = await harvestByScroll(
-            () => {
-              const detected = detectRecords(document.body)
-              lastDetection = detected
-              const candidate = detected.candidates[idx]
-              return candidate?.records.length ?? 0
-            },
-            {
-              maxAttempts,
-              onProgress: (done: number, total: number) => {
-                postHarvestProgress(done, total)
+          // Build accumulator + install MutationObserver to catch nodes before unmount
+          const accumulator = new HarvestAccumulator()
+
+          // Determine the candidate's container signature for MutationObserver matching
+          const initialCandidate = lastDetection?.candidates[idx]
+          const candidateSig = initialCandidate?.signature ?? ""
+
+          const observer = new MutationObserver((mutations) => {
+            for (const mutation of mutations) {
+              for (const node of Array.from(mutation.addedNodes)) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue
+                const el = node as Element
+                // Check this node itself matches the candidate signature
+                if (candidateSig && el.tagName) {
+                  const nodeSig = `${el.tagName}|${Array.from(el.children).map((c) => c.tagName).join(",")}`
+                  if (nodeSig === candidateSig) {
+                    accumulator.add(el)
+                  }
+                }
               }
             }
-          )
-          harvested = result.attempts
+          })
+          observer.observe(document.body, { childList: true, subtree: true })
+
+          const harvestResult = await harvestAccumulating(accumulator, {
+            harvestStep: () => {
+              // Re-detect to get the currently-mounted candidate records
+              const detected = detectRecords(document.body)
+              lastDetection = detected
+              for (const c of detected.candidates) enrichCandidate(c)
+              return detected.candidates[idx]?.records ?? []
+            },
+            maxAttempts,
+            onProgress: (done: number, total: number) => {
+              postHarvestProgress(done, total)
+            }
+          })
+
+          observer.disconnect()
+
+          harvested = harvestResult.attempts
+          virtualizationState = classifyVirtualization(harvestResult.scrollSamples)
+          virtualList = virtualizationState === "replacing"
 
           // Re-detect one final time so lastDetection is fresh
           lastDetection = detectRecords(document.body)
+          for (const c of lastDetection.candidates) enrichCandidate(c)
 
           const countAfter = lastDetection?.candidates[idx]?.records.length ?? 0
 
-          // Check virtual-list signatures
+          // Fallback: also check CSS virtual signature
           const candidate = lastDetection?.candidates[idx]
           if (candidate) {
             const cssVirtual = hasCssVirtualSignature(candidate.records)
@@ -215,13 +307,38 @@ chrome.runtime.onMessage.addListener(
               scrollHeight: document.documentElement.scrollHeight,
               viewportHeight: window.innerHeight
             })
-            virtualList = cssVirtual || stableVirtual
+            if (cssVirtual || stableVirtual) {
+              virtualList = true
+              virtualizationState = "replacing"
+            }
             if (virtualList) {
               logger.warn("HARVEST_AND_EXTRACT: virtual list detected")
             }
           }
-        } else if (!lastDetection) {
+
+          // Use accumulated table (deduplicated, extract-while-mounted)
+          const table = accumulator.toTable()
+          logger.log(
+            "HARVEST_AND_EXTRACT",
+            "harvested:", harvested,
+            "rows:", table.rows.length,
+            "virtual:", virtualList,
+            "state:", virtualizationState
+          )
+
+          const response: HarvestAndExtractResponse = {
+            table,
+            harvested,
+            virtualList,
+            virtualizationState
+          }
+          sendResponse(response)
+          return
+        }
+
+        if (!lastDetection) {
           lastDetection = detectRecords(document.body)
+          for (const c of lastDetection.candidates) enrichCandidate(c)
         }
 
         const candidate = lastDetection?.candidates[idx]
