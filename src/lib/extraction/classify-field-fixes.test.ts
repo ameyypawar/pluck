@@ -242,3 +242,45 @@ describe("FIX3: tightened chrome filters", () => {
     ).toBeLessThanOrEqual(10)
   })
 })
+
+// ---------------------------------------------------------------------------
+// FIX4 — second rating leaf must not be silently dropped
+// ---------------------------------------------------------------------------
+
+describe("FIX4: second rating-classified leaf re-emits under structural key", () => {
+  it("record with '4.5 out of 5 stars' AND standalone '4.2' — rating='4.5...' AND '4.2' survives in some cell", () => {
+    // starsContext is set because "4.5 out of 5 stars" is present in textContent.
+    // classifyLeaf("4.2", true) => "rating" (BARE_RATING_RE + starsContext).
+    // The second rating must not be dropped; it must appear under a structural key.
+    const record = makeRecord(
+      '<div>' +
+        '<h3><a href="/p/1">Widget Pro 3000</a></h3>' +
+        '<span class="stars">4.5 out of 5 stars</span>' +
+        '<span class="score">4.2</span>' +
+        '</div>'
+    )
+    const row = extractRow(record)
+    const values = Object.values(row)
+
+    // Primary rating slot must hold the "N out of N stars" form
+    expect(row["rating"], "rating must be the full stars phrase").toMatch(
+      /4\.5 out of 5 stars/i
+    )
+
+    // The bare decimal "4.2" must appear somewhere in the row (structural key)
+    expect(
+      values.some((v) => v === "4.2"),
+      '"4.2" must survive under a structural key, not be silently dropped'
+    ).toBe(true)
+  })
+
+  it("amazon-carousel column count stays <= 10 after FIX4 (hidden-span dedup still works)", () => {
+    const doc = loadFixture("amazon-carousel")
+    const result = detectRecords(doc.body)
+    const table = buildTable(result.chosen!.records)
+    expect(
+      table.columns.length,
+      `amazon-carousel must have <= 10 columns after FIX4, got: ${table.columns.map((c) => c.key).join(", ")}`
+    ).toBeLessThanOrEqual(10)
+  })
+})

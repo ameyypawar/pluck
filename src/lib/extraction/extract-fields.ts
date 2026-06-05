@@ -258,9 +258,16 @@ export function extractRow(record: Element): ExtractedRow {
 
     if (kind === null) continue // junk fragment
 
-    if (kind === "rating" && !ratingAssigned) {
-      row["rating"] = decoded
-      ratingAssigned = true
+    if (kind === "rating") {
+      if (!ratingAssigned) {
+        row["rating"] = decoded
+        ratingAssigned = true
+      } else {
+        // Slot already filled: re-emit under structural key so the value is
+        // not silently dropped (invariant: no non-junk leaf is ever discarded).
+        const sKey = structuralKey(leaf.el, record)
+        if (!(sKey in row)) row[sKey] = decoded
+      }
       continue
     }
 
