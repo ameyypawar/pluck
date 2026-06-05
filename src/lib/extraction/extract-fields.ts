@@ -94,18 +94,97 @@ function anchorVisibleText(a: HTMLAnchorElement): string {
   return result.trim()
 }
 
+// ---------------------------------------------------------------------------
+// Structural key generation
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns a stable structural key for a leaf element relative to the record
+ * root. Key format: `<tag>.<classToken>.<siblingIndex>` where:
+ *   - tag       = lowercase element tag name
+ *   - classToken= first meaningful (non-layout, non-utility) class token, or
+ *                 "n" if none present
+ *   - siblingIndex = 0-based index among siblings with the same (tag, classToken)
+ *
+ * This produces stable cross-row keys on uniform lists (job boards, directories,
+ * search results) where every record has the same structure. On sparse/irregular
+ * lists the keys may not align perfectly, but presence-pruning in inferColumns
+ * will drop genuinely sparse columns while keeping uniform ones.
+ *
+ * Examples:
+ *   <span class="company">TechCo</span>              → "span.company.0"
+ *   <p class="summary long-text">...</p>             → "p.summary.0"
+ *   <cite>github.com/...</cite>                      → "cite.n.0"
+ *   <address>12 Oak Street</address>                 → "address.n.0"
+ */
+function structuralKey(el: Element, record: Element): string {
+  const tag = el.tagName.toLowerCase()
+  const cls = pickClassToken(el)
+
+  // Count preceding siblings with the same (tag, classToken) signature
+  const parent = el.parentElement ?? record
+  let idx = 0
+  for (const sibling of Array.from(parent.children)) {
+    if (sibling === el) break
+    if (
+      sibling.tagName.toLowerCase() === tag &&
+      pickClassToken(sibling) === cls
+    ) {
+      idx++
+    }
+  }
+
+  return `${tag}.${cls}.${idx}`
+}
+
+/**
+ * Returns the first "meaningful" class token from an element's class list.
+ * Strips layout/utility-only tokens (single-letter Tailwind-like classes,
+ * numeric-only tokens) so the key is readable and stable.
+ */
+function pickClassToken(el: Element): string {
+  const raw = el.getAttribute("class") ?? ""
+  const tokens = raw
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && /[a-z]/i.test(t))
+  // Return first token (already sorted by class attribute order)
+  return tokens[0] ?? "n"
+}
+
+// ---------------------------------------------------------------------------
+// Stars-context pre-scan
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true if the record element contains any visible text matching the
+ * definitive "N out of N stars" rating phrase. Used to gate bare-decimal
+ * rating classification so version numbers are not misclassified.
+ */
+function hasStarsPhrase(record: Element): boolean {
+  const STARS_RE = /\d+(\.\d+)?\s+out\s+of\s+\d+\s+stars?/i
+  const allText = record.textContent ?? ""
+  return STARS_RE.test(allText)
+}
+
+// ---------------------------------------------------------------------------
+// Main extractor
+// ---------------------------------------------------------------------------
+
 /**
  * Extracts all meaningful fields from a single record element.
  *
- * Strategy:
- *   1. Links  → resolve all hrefs, dedupe to one canonical `url`.
+ * Architecture: generic base + semantic enrichment overlay.
+ *
+ * GENERIC BASE (always emitted):
+ *   1. Links  → single canonical `url`.
  *   2. Images → first non-placeholder → `image`.
- *   3. Text   → collect visible leaf nodes (skipping hidden/aria-hidden
- *               duplicates), collapse self-doubled values and substring
- *               redundancies, classify each by generic content pattern into
- *               semantic keys: title / rating / review_count / bought /
- *               price / list_price. Unknown / boilerplate leaves are dropped
- *               to prevent cross-row positional key misalignment.
+ *   3. Every visible, non-hidden, non-fragmented text leaf → stable structural
+ *      key `<tag>.<classToken>.<siblingIndex>` (e.g. "span.company.0").
+ *
+ * SEMANTIC OVERLAY (replaces structural key with a canonical key when matched):
+ *   title / price / list_price / rating / review_count / bought.
+ *   A leaf with no semantic match keeps its structural key and is STILL emitted.
  *
  * HTML entities in text values are decoded via `decodeEntities`.
  * No DOM mutations. No vendor-specific selectors or class names.
@@ -135,6 +214,10 @@ export function extractRow(record: Element): ExtractedRow {
 
   // --- Text classification ---
   //
+  // Pre-scan: does this record contain a "N out of N stars" phrase?
+  // Used to gate bare-decimal rating classification (BUG3 fix).
+  const starsContext = hasStarsPhrase(record)
+
   // First, try to extract the full title from anchors that contain inline text
   // (brand + model split across child spans). This reconstructs "AuraWave
   // Pulse 9000 Digital..." from <a><span>AuraWave</span><span> Pulse 9000...
@@ -145,17 +228,9 @@ export function extractRow(record: Element): ExtractedRow {
   const rawLeaves = collectVisibleLeaves(record)
   const leaves = dedupeSubstrings(rawLeaves)
 
-  // Classify each leaf
-  const priceLeaves: typeof leaves = []
-  let ratingAssigned = false
-  let reviewCountAssigned = false
-  const textLeaves: typeof leaves = []
-  let boughtAssigned = false
-
   // Track which leaves to skip (subsumed by anchor-reconstructed title)
   const titleAnchorTexts = new Set<string>()
   if (titleFromAnchor) {
-    // The leaf texts that together form the anchor title
     for (const a of anchors) {
       const aText = anchorVisibleText(a)
       if (aText && titleFromAnchor.includes(aText)) {
@@ -163,6 +238,13 @@ export function extractRow(record: Element): ExtractedRow {
       }
     }
   }
+
+  // Classify each leaf (single pass; starsContext is pre-scanned).
+  const priceLeaves: typeof leaves = []
+  let ratingAssigned = false
+  let reviewCountAssigned = false
+  const textLeaves: typeof leaves = []
+  let boughtAssigned = false
 
   for (const leaf of leaves) {
     const raw = leaf.text
@@ -172,7 +254,8 @@ export function extractRow(record: Element): ExtractedRow {
     // Skip leaf texts that are part of the title we already extracted from anchors
     if (titleFromAnchor && titleAnchorTexts.has(raw)) continue
 
-    const kind = classifyLeaf(decoded)
+    const kind = classifyLeaf(decoded, starsContext)
+
     if (kind === null) continue // junk fragment
 
     if (kind === "rating" && !ratingAssigned) {
@@ -181,11 +264,15 @@ export function extractRow(record: Element): ExtractedRow {
       continue
     }
 
-    // review_count: promote on first-seen, independent of whether a rating was
-    // already found (document order may put count before rating in some sites).
-    if (kind === "review_count" && !reviewCountAssigned) {
-      row["review_count"] = decoded
-      reviewCountAssigned = true
+    if (kind === "review_count") {
+      if (!reviewCountAssigned) {
+        row["review_count"] = decoded
+        reviewCountAssigned = true
+      } else {
+        // Extra count: emit under structural key so the value survives
+        const sKey = structuralKey(leaf.el, record)
+        if (!(sKey in row)) row[sKey] = decoded
+      }
       continue
     }
 
@@ -202,9 +289,8 @@ export function extractRow(record: Element): ExtractedRow {
 
     if (kind === "text") {
       textLeaves.push({ ...leaf, text: decoded })
+      continue
     }
-    // "review_count" leaves that were not promoted (reviewCountAssigned already
-    // set) are intentionally discarded — they are numeric fragments, not titles.
   }
 
   // If no visible price leaves were found, try to recover from hidden/off-screen
@@ -224,15 +310,31 @@ export function extractRow(record: Element): ExtractedRow {
   if (price) row["price"] = price
   if (listPrice) row["list_price"] = listPrice
 
-  // Title: prefer the anchor-reconstructed full title, else pick from text leaves
+  // Title: prefer the anchor-reconstructed full title, else pick from text leaves.
+  // BUG1 FIX: use || (not ??) so an empty string falls through to the leaf title.
   const titleLeafText = pickTitle(textLeaves)
-  const bestTitle = titleFromAnchor ?? titleLeafText
+  const bestTitle = titleFromAnchor || titleLeafText
   if (bestTitle) row["title"] = bestTitle
 
-  // No text_N fallback columns: unclassified leaves (delivery info, deal badges,
-  // rank numbers, CTA copy) are transient UI chrome whose document-order position
-  // varies by record due to optional elements, causing cross-row key misalignment.
-  // Omitting them yields a stable 6-8 column semantic schema.
+  // --- Generic base: emit remaining text leaves under structural keys ---
+  //
+  // All text leaves NOT consumed by a semantic slot (title, price, etc.) are
+  // emitted under their structural key. This preserves company/location/summary
+  // on job boards, cite/snippet on search results, address/category in
+  // directories — any site whose records carry non-ecommerce text.
+  //
+  // The title leaf itself is excluded from structural re-emission (it was
+  // already written to row["title"]).
+  const titleLeaf = textLeaves.find((l) => l.text === bestTitle)
+  for (const leaf of textLeaves) {
+    if (leaf === titleLeaf) continue
+    const sKey = structuralKey(leaf.el, record)
+    // Only write if the key is not already occupied (a semantic key might
+    // share the same structural path — semantic always wins).
+    if (!(sKey in row)) {
+      row[sKey] = leaf.text
+    }
+  }
 
   return row
 }

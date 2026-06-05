@@ -227,26 +227,58 @@ function collapseSelfDouble(s: string): string {
  * Currency pattern: any Unicode currency symbol (category Sc) followed by
  * optional whitespace and digits. Covers ₹, $, €, £, ¥, etc.
  */
-const CURRENCY_RE = /[\p{Sc}]\s?[\d.,]+/u
+export const CURRENCY_RE = /[\p{Sc}]\s?[\d.,]+/u
 
 /**
  * Rating pattern: "N.N out of N stars" or "N out of N stars".
+ * This is the definitive, unambiguous form used in semantic promotion.
  */
 const RATING_RE = /^[\d.]+\s+out\s+of\s+\d+\s+stars?$/i
 
 /**
  * Bare numeric rating: a single decimal number in the 0–5 range with exactly
- * one decimal digit (e.g. "4.7", "3.9"). Used on plainer sites that do not
- * include the "out of N stars" phrase.
+ * one decimal digit (e.g. "4.7", "3.9"). Only used when a stars-phrase context
+ * exists elsewhere in the record (to avoid misclassifying version numbers
+ * like "4.2" or years like "2024" on non-ecommerce pages).
+ *
+ * Intentionally NOT exported — callers must use classifyLeaf() which receives
+ * the hasStarsContext flag.
  */
 const BARE_RATING_RE = /^[0-5]\.\d$/
 
 /**
- * Review-count pattern: a standalone number (possibly with grouping separators).
- * Requires at least 2 digits (bare single digit "1", "2" from rank badges must
- * not be misclassified), or grouping separators present (e.g. "1,634").
+ * Review-count pattern: a standalone grouped number with at least one
+ * grouping separator (e.g. "1,634", "57,092"). Bare standalone integers
+ * without grouping (like "2024" or "512") do NOT match — they fall through
+ * to structural-text so years and unformatted counts keep their structural key
+ * instead of hijacking the review_count semantic slot.
+ *
+ * NOTE: three-or-more consecutive digits without a grouping separator are
+ * intentionally excluded to prevent years (e.g. "2024") and version-adjacent
+ * integers from being promoted. Only digit-grouped strings win the semantic slot.
  */
-const REVIEW_COUNT_RE = /^\d{1,3}([.,]\d{3})+$|^\d{2,}$/
+const REVIEW_COUNT_GROUPED_RE = /^\d{1,3}([.,]\d{3})+$/
+
+/**
+ * Bare integer that COULD be a review count but is also a plausible year,
+ * page number, or other ambient integer. We detect it here but will NOT
+ * promote it to review_count unless the caller passes ratingAssigned=true.
+ */
+const BARE_INTEGER_RE = /^\d{2,}$/
+
+/**
+ * 4-digit calendar year range (1900–2099). Used to prevent year-hijack of
+ * review_count even when ratingAssigned=true in ambiguous contexts.
+ */
+const YEAR_RE = /^(19|20)\d{2}$/
+
+/**
+ * Numeric range: two numeric/currency tokens separated by a dash, en-dash,
+ * em-dash, or slash. e.g. "$150k–$200k", "$120/$340", "100-200".
+ * These must be kept as a single atomic field, never split into price+list_price.
+ */
+export const NUMERIC_RANGE_RE =
+  /[\p{Sc}\d][\d.,k%]*\s*[–—\-\/]\s*[\p{Sc}]?[\d.,k%]+/u
 
 /**
  * "Bought/sold in past N" trailing social-proof signal.
@@ -265,13 +297,42 @@ const PRICE_TAIL_RE = /^[\d,]+\.$/
 const PRICE_FRAC_RE = /^\d{2}$/
 
 /**
+ * Common page-chrome patterns: text leaves that are UI affordances, not
+ * per-record data. These appear identically in every row and carry no
+ * information signal. Dropping them during classification (rather than in
+ * column inference) keeps the structural key space clean.
+ *
+ * Patterns (all generic — no vendor-specific literals):
+ *   1. Delivery/shipping lines: "FREE delivery …", "Ships …", etc.
+ *   2. CTA leaf ending with "options" or "option" (e.g. "N options",
+ *      "View options") — short button-copy phrases.
+ *   3. Short weekday+date phrases used as delivery ETA chrome
+ *      (e.g. "Sun, 7 Jun", "Mon, 15 Jul").
+ */
+const DELIVERY_CHROME_RE = /^\s*(free\s+)?(delivery|shipping|dispatch)\b/i
+const CTA_OPTIONS_RE = /^[\w\s]{1,30}\boptions?\s*$/i
+const SHORT_DATE_CHROME_RE =
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b[,\s].{1,20}$/i
+
+/**
  * Classifies a single leaf's text into a FieldKind, or returns null if the leaf
  * is a junk fragment and should be discarded entirely.
  *
+ * @param text            Decoded text of the leaf.
+ * @param hasStarsContext True if the record contains a "N out of N stars"
+ *                        phrase anywhere (pre-scanned by the caller). Enables:
+ *                        (a) bare-decimal rating heuristic for sites that emit
+ *                        the star number separately from the phrase, and
+ *                        (b) bare-integer review_count promotion for standalone
+ *                        numbers that lack grouping separators.
+ *
  * Returns null  → discard (fragment, noise)
- * Returns "text" → unknown, keep as fallback
+ * Returns "text" → unknown; caller must assign a structural key
  */
-export function classifyLeaf(text: string): FieldKind | null {
+export function classifyLeaf(
+  text: string,
+  hasStarsContext = false
+): FieldKind | null {
   // Drop pure non-alphanumeric junk
   if (JUNK_RE.test(text)) return null
 
@@ -281,22 +342,58 @@ export function classifyLeaf(text: string): FieldKind | null {
   // Drop bare two-digit fractions that look like ".00" tails
   if (PRICE_FRAC_RE.test(text) && !CURRENCY_RE.test(text)) return null
 
-  // Rating: "N.N out of N stars" phrase or bare decimal in the 0–5 range
+  // Drop common page-chrome leaves that add no per-record data signal
+  if (DELIVERY_CHROME_RE.test(text)) return null
+  if (CTA_OPTIONS_RE.test(text)) return null
+  if (SHORT_DATE_CHROME_RE.test(text)) return null
+
+  // Rating: definitive "N out of N stars" phrase — always semantic
   if (RATING_RE.test(text)) return "rating"
-  if (BARE_RATING_RE.test(text)) return "rating"
+
+  // Bare decimal rating: only when stars-context exists in the record.
+  // Years are integers (not decimals), so BARE_RATING_RE is sufficient guard.
+  if (BARE_RATING_RE.test(text) && hasStarsContext) return "rating"
 
   // Bought/sold signal
   if (BOUGHT_RE.test(text)) return "bought"
 
+  // Numeric range (e.g. "$150k–$200k", "$120/$340") or abbreviated-currency
+  // leaf (e.g. "$120k", "$340k"): keep as structural "text" — these are salary
+  // ranges / abbreviated amounts, NOT precise ecommerce prices. They must not
+  // be split into price + list_price.
+  //
+  // Detection: a NUMERIC_RANGE_RE match (explicit range) OR a currency token
+  // where the numeric portion ends with an alpha suffix (k/m/b indicating
+  // abbreviation — e.g. "$120k", "£2m"). Precise prices ("$29.99", "€45.00")
+  // do NOT have an alpha suffix after the digits.
+  if (NUMERIC_RANGE_RE.test(text)) return "text"
+  if (CURRENCY_RE.test(text) && /[\p{Sc}\d][kmb]\b/iu.test(text)) return "text"
+
   // Currency → price candidate (caller resolves primary vs list_price)
   if (CURRENCY_RE.test(text)) return "price"
 
-  // Review count (standalone number) — only meaningful after rating context;
-  // the caller is responsible for assigning "review_count" based on position
-  if (REVIEW_COUNT_RE.test(text)) return "review_count"
+  // Grouped review count (has thousands separator): always safe to promote
+  // regardless of whether a rating exists (e.g. "1,634").
+  if (REVIEW_COUNT_GROUPED_RE.test(text)) return "review_count"
 
-  // Minimum signal: must contain at least one letter (drops "6K+" alone, "#1",
-  // pure numeric fragments)
+  // Bare integer (no grouping separator): only promote to review_count when
+  // the record has confirmed stars-context AND the value is not a calendar year.
+  // Without stars-context, bare integers on non-ecommerce pages (years, IDs,
+  // page numbers) would hijack the review_count slot.
+  if (BARE_INTEGER_RE.test(text) && hasStarsContext && !YEAR_RE.test(text)) {
+    return "review_count"
+  }
+
+  // Minimum signal: must contain at least one letter OR be a 3+ digit integer
+  // that did not match any semantic slot above.
+  //
+  // We keep 3+ digit bare integers as "text" so they survive in their
+  // structural slot (e.g. a review count without a grouping separator like
+  // "982", or a year "2024") rather than being silently dropped.
+  // Single-digit rank badges ("1"-"9") and 2-digit fragments ("00") are
+  // already filtered above by JUNK_RE / PRICE_FRAC_RE.
+  if (/^\d{3,}$/.test(text)) return "text"
+
   if (!/\p{L}/u.test(text)) return null
 
   return "text"
@@ -344,6 +441,9 @@ function parseCurrencyValue(text: string): number {
  *   - The smaller value is the sale/current price.
  *   - The larger value is the list/original price.
  * When there is only 1, it is the primary price.
+ *
+ * IMPORTANT: A single leaf whose text is a numeric range (e.g. "$150k–$200k")
+ * is kept as one atomic price — it is NOT split into price+list_price.
  */
 /** Strip a label prefix from a price string, leaving only the currency+amount.
  * e.g. "List: $49.99" → "$49.99"
@@ -357,6 +457,14 @@ export function pickPrices(
   priceLeaves: VisibleLeaf[]
 ): { price: string; listPrice: string } {
   if (priceLeaves.length === 0) return { price: "", listPrice: "" }
+
+  // If ANY leaf is a numeric range, treat ALL price leaves as a single
+  // atomic value — do not split into sale/original pair. The first leaf wins.
+  const hasRange = priceLeaves.some((l) => NUMERIC_RANGE_RE.test(l.text))
+  if (hasRange) {
+    const rangeLeaf = priceLeaves.find((l) => NUMERIC_RANGE_RE.test(l.text))!
+    return { price: stripPriceLabel(rangeLeaf.text), listPrice: "" }
+  }
 
   const parsed: PriceLeaf[] = priceLeaves
     .map((l) => ({ text: stripPriceLabel(l.text), value: parseCurrencyValue(l.text) }))
