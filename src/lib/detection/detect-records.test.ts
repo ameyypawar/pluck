@@ -81,6 +81,59 @@ describe("detectRecords — directory fixture", () => {
   })
 })
 
+describe("detectRecords — ad-heavy-sidebar fixture (prefilter tuning)", () => {
+  it("detects the article list as the top candidate, not the ad blocks", () => {
+    const doc = loadFixture("ad-heavy-sidebar")
+    const result = detectRecords(doc.body)
+    expect(result.chosen).not.toBeNull()
+    expect(result.chosen!.records.length).toBe(5)
+  })
+
+  it("top candidate is the article list (LI items), not advert-inner divs", () => {
+    const doc = loadFixture("ad-heavy-sidebar")
+    const result = detectRecords(doc.body)
+    // The advert-block DIVs contain .advert-inner children — they should NOT
+    // be the top candidate because they are inside an aside with advert-block class
+    const chosenContainer = result.chosen!.container
+    expect(chosenContainer.closest("aside")).toBeNull()
+  })
+
+  it("aria-hidden nav is excluded from candidates", () => {
+    const doc = loadFixture("ad-heavy-sidebar")
+    const result = detectRecords(doc.body)
+    for (const c of result.candidates) {
+      expect(c.container.closest("[aria-hidden=true]")).toBeNull()
+    }
+  })
+})
+
+describe("detectRecords — ad-injected-list fixture (prefilter tuning)", () => {
+  it("detects the listing cards as the top candidate", () => {
+    const doc = loadFixture("ad-injected-list")
+    const result = detectRecords(doc.body)
+    expect(result.chosen).not.toBeNull()
+    expect(result.chosen!.records.length).toBe(5)
+  })
+
+  it("top candidate is NOT inside an ad container", () => {
+    const doc = loadFixture("ad-injected-list")
+    const result = detectRecords(doc.body)
+    const chosen = result.chosen!
+    expect(chosen.container.closest(".ad-slot")).toBeNull()
+    expect(chosen.container.closest(".advert-block")).toBeNull()
+  })
+
+  it("no candidate has adsbygoogle elements as records", () => {
+    const doc = loadFixture("ad-injected-list")
+    const result = detectRecords(doc.body)
+    for (const c of result.candidates) {
+      for (const record of c.records) {
+        expect(record.tagName.toLowerCase()).not.toBe("ins")
+      }
+    }
+  })
+})
+
 describe("detectRecords — minimal inline DOM", () => {
   it("returns chosen=null when no group meets MIN_RECORDS", () => {
     const doc = new DOMParser().parseFromString(

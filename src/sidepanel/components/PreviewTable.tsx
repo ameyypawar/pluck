@@ -1,5 +1,8 @@
 /**
  * PreviewTable — renders the first N rows of an ExtractionTable.
+ *
+ * Columns truncate at a max-width with a title tooltip for full text.
+ * Even/odd row banding for readability.
  */
 
 import type { ExtractionTable } from "~src/lib/extraction/types"
@@ -19,13 +22,14 @@ export function PreviewTable({ table }: Props) {
 
   return (
     <div className="overflow-auto rounded border border-border">
-      <table className="w-full border-collapse text-xs">
-        <thead className="bg-surface-2">
+      <table className="w-full min-w-full border-collapse text-xs">
+        <thead className="sticky top-0 bg-surface-2">
           <tr>
             {table.columns.map((col) => (
               <th
                 key={col.key}
-                className="border-b border-border px-2 py-1.5 text-left font-medium text-text"
+                className="max-w-[160px] truncate border-b border-border px-2 py-1.5 text-left font-medium text-text"
+                title={col.key}
               >
                 {col.key}
               </th>
@@ -41,7 +45,7 @@ export function PreviewTable({ table }: Props) {
               {table.columns.map((col) => (
                 <td
                   key={col.key}
-                  className="max-w-[200px] truncate border-b border-border px-2 py-1 text-text"
+                  className="max-w-[160px] truncate border-b border-border px-2 py-1 text-text"
                   title={row[col.key] ?? ""}
                 >
                   {row[col.key] ?? ""}
