@@ -10,10 +10,11 @@
 import { DETECTION_CONFIG } from "~src/constants/config"
 
 import { isWithinSkipped, prefilter } from "./dom-prefilter"
+import { compositeScore } from "./score-signals"
 import { groupSiblingsBySignature } from "./signature"
 import type { DetectionResult, RecordCandidate } from "./types"
 
-const { MIN_RECORDS, SCORE_WEIGHTS, MAX_RECORDS_FOR_SCORE } = DETECTION_CONFIG
+const { MIN_RECORDS } = DETECTION_CONFIG
 
 export interface DetectRecordsOptions {
   /** Override the minimum sibling count (default: MIN_RECORDS). */
@@ -23,52 +24,25 @@ export interface DetectRecordsOptions {
 /**
  * Computes a composite quality score for a group of candidate records.
  *
- * Score components (each 0..1, weighted by SCORE_WEIGHTS):
- *   - recordCount:       more records is better, saturates at MAX_RECORDS_FOR_SCORE
- *   - uniformity:        low variance in child-element count per record is better
- *   - depthConsistency:  records at consistent DOM depth score higher
- *   - textDensity:       fraction of records that have non-trivial text content
+ * Delegates to compositeScore(container, records) from score-signals.ts.
+ *
+ * Back-compat overload: when called with only `records`, derives the container
+ * from `records[0].parentElement`. Callers that supply the container directly
+ * get the accurate nav-demotion signals.
  */
-export function scoreCandidate(records: Element[]): number {
-  const n = records.length
-
-  // --- Record count component ---
-  const countScore = Math.min(n / MAX_RECORDS_FOR_SCORE, 1)
-
-  // --- Uniformity component (low variance in child count is better) ---
-  const childCounts = records.map((r) => r.children.length)
-  const mean = childCounts.reduce((s, c) => s + c, 0) / n
-  const variance =
-    childCounts.reduce((s, c) => s + (c - mean) ** 2, 0) / n
-  // Normalise: variance of 0 → 1.0; variance of 4+ → ~0
-  const uniformityScore = Math.max(0, 1 - variance / 4)
-
-  // --- Depth consistency (all records at same depth from body) ---
-  const depths = records.map((r) => {
-    let d = 0
-    let cur: Element | null = r
-    while (cur?.parentElement) {
-      d++
-      cur = cur.parentElement
-    }
-    return d
-  })
-  const depthMean = depths.reduce((s, d) => s + d, 0) / n
-  const depthVariance = depths.reduce((s, d) => s + (d - depthMean) ** 2, 0) / n
-  const depthScore = Math.max(0, 1 - depthVariance / 2)
-
-  // --- Text density ---
-  const withText = records.filter(
-    (r) => (r.textContent?.trim().length ?? 0) > 0
-  ).length
-  const textDensityScore = withText / n
-
-  return (
-    SCORE_WEIGHTS.recordCount * countScore +
-    SCORE_WEIGHTS.uniformityPenalty * uniformityScore +
-    SCORE_WEIGHTS.depthConsistency * depthScore +
-    SCORE_WEIGHTS.textDensity * textDensityScore
-  )
+export function scoreCandidate(
+  containerOrRecords: Element | Element[],
+  records?: Element[]
+): number {
+  if (Array.isArray(containerOrRecords)) {
+    // Legacy call: scoreCandidate(records)
+    const recs = containerOrRecords
+    const container = recs[0]?.parentElement ?? recs[0]
+    if (!container) return 0
+    return compositeScore(container, recs)
+  }
+  // Preferred call: scoreCandidate(container, records)
+  return compositeScore(containerOrRecords, records ?? [])
 }
 
 /**
@@ -103,7 +77,7 @@ function collectCandidates(
       )
       if (anyMemberSkipped) continue
 
-      const score = scoreCandidate(members)
+      const score = scoreCandidate(el, members)
       const depth = (() => {
         let d = 0
         let cur: Element | null = el

@@ -7,27 +7,68 @@ export const DETECTION_CONFIG = {
   /** Minimum sibling count for a group to be considered a record list. */
   MIN_RECORDS: 3,
 
-  /** Score weights used by scoreCandidate. */
-  SCORE_WEIGHTS: {
-    /** Reward for having more records (capped at MAX_RECORDS_FOR_SCORE). */
-    recordCount: 0.3,
-    /** Penalty multiplier for high variance in child-element counts. */
-    uniformityPenalty: 0.25,
-    /** Reward for consistent DOM depth across siblings. */
-    depthConsistency: 0.2,
-    /** Reward for text density (non-empty text nodes / total children). */
-    textDensity: 0.25
-  },
-
-  /** Record count at which the recordCount score component saturates. */
+  /** Record count at which the recordCount score component saturates (kept for
+   *  back-compat; no longer used in the composite score formula). */
   MAX_RECORDS_FOR_SCORE: 50
+} as const
+
+/**
+ * Tunable parameters for the composite scoring signals.
+ *
+ * LINK_DENSITY_HARD  — avgLinkDensity threshold above which the score is
+ *                      near-zero (nav/chip bars). Handled via (1 - ld) in the
+ *                      composite: at ld=1.0 the link-density factor becomes 0.
+ * NAV_HARD_FACTOR    — score multiplier when a hard role (tablist/navigation…)
+ *                      is found on the container or an ancestor.
+ * NAV_SOFT_FACTOR    — score multiplier when a nav class token (breadcrumb,
+ *                      chip, filter…) is found — demotes but doesn't zero out.
+ * CAROUSEL_FACTOR    — light demotion for overflow-x scroll containers; rich
+ *                      product carousels' fieldRichness^2 overrides it.
+ * RICHNESS_EXP       — exponent applied to fieldRichness (^2 amplifies the
+ *                      gap between single-field chips and multi-field cards).
+ * SHORT_LABEL_LEN    — median record text length below which SHORT_LABEL_FACTOR
+ *                      applies.
+ * SHORT_LABEL_FACTOR — multiplier for short-median-label candidates (chips avg
+ *                      8-12 chars; product titles 60-120 chars).
+ * SCORE_NORM         — divisor to keep the composite score in a sane 0..1 band.
+ *                      Calibrated so a rich 10-card product grid ≈ 0.8–0.9.
+ */
+export const SCORE_SIGNALS = {
+  NAV_HARD_FACTOR: 0.02,
+  NAV_SOFT_FACTOR: 0.1,
+  CAROUSEL_FACTOR: 0.3,
+  RICHNESS_EXP: 2,
+  SHORT_LABEL_LEN: 20,
+  SHORT_LABEL_FACTOR: 0.15,
+  SCORE_NORM: 8
 } as const
 
 export const HARVEST_CONFIG = {
   /** Maximum scroll attempts when paginating a lazy-loaded list. */
   MAX_SCROLL_ATTEMPTS: 30,
   /** Milliseconds to wait between scroll attempts. */
-  SCROLL_WAIT_MS: 1000
+  SCROLL_WAIT_MS: 1000,
+  /** Number of consecutive scroll steps that must add zero new fingerprints
+   *  before the accumulating harvest loop terminates. */
+  SETTLE_ZERO_STEPS: 3,
+  /** Fraction of window.innerHeight to scroll per step in accumulating harvest. */
+  STEP_FRACTION: 0.8,
+  /** Max chars used for text-based fingerprinting (when no stable data-* attr). */
+  FINGERPRINT_LEN: 120,
+  /**
+   * Generic data-* attributes that provide a stable id for a record element.
+   * Checked in order; first match wins. These are a generic list — no
+   * single-vendor hardcoding. The fingerprinter uses them only when present.
+   */
+  STABLE_ID_ATTRS: [
+    "data-asin",
+    "data-id",
+    "data-key",
+    "data-sku",
+    "data-index",
+    "data-item-id",
+    "data-product-id"
+  ]
 } as const
 
 export const EXPORT_CONFIG = {
