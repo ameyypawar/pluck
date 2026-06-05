@@ -1,0 +1,59 @@
+name: "Submit to Web Store"
+
+# Manual trigger only — do not auto-submit on push.
+#
+# Prerequisites — set these GitHub repository secrets before running:
+#   SUBMIT_KEYS  — PlasmoHQ/bpp JSON keys blob containing Chrome Web Store credentials.
+#                  See https://docs.plasmo.com/framework/workflows/submit for the exact
+#                  format. Requires a CWS API client_id, client_secret, and refresh_token
+#                  obtained from the Google API Console, plus the extension_id of the
+#                  published listing.
+#
+# The extension does not yet have a Chrome Web Store listing. This workflow is a
+# template and will remain dormant until:
+#   1. A CWS listing is created and the extension_id is known.
+#   2. SUBMIT_KEYS is populated with valid CWS OAuth credentials.
+#   3. A real icon (128×128 PNG, no alpha required by CWS) replaces any placeholder.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pnpm modules
+        uses: actions/cache@v4
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          run_install: true
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build the extension
+        run: pnpm build
+
+      - name: Package the extension into a zip artifact
+        run: pnpm package
+
+      - name: Browser Platform Publish
+        uses: PlasmoHQ/bpp@v3
+        with:
+          keys: ${{ secrets.SUBMIT_KEYS }}
+          artifact: build/chrome-mv3-prod.zip
