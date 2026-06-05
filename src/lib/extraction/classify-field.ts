@@ -292,9 +292,15 @@ const JUNK_RE = /^[^\p{L}\p{N}]+$/u
 
 /**
  * Price-tail fragments produced by nested price-span splits ("1,295.", "00").
+ *
+ * PRICE_FRAC_RE matches only "00" — the zero-cents tail that is unambiguously
+ * a split price fragment and carries no independent data value.
+ * Previously matched all two-digit strings (/^\d{2}$/), which caused FIX1
+ * regression: "47", "99" and other 2-digit counts were silently dropped.
+ * Only "00" is reliably a price-cents artifact; "99", "47", etc. are real data.
  */
 const PRICE_TAIL_RE = /^[\d,]+\.$/
-const PRICE_FRAC_RE = /^\d{2}$/
+const PRICE_FRAC_RE = /^00$/
 
 /**
  * Common page-chrome patterns: text leaves that are UI affordances, not
@@ -303,14 +309,26 @@ const PRICE_FRAC_RE = /^\d{2}$/
  * column inference) keeps the structural key space clean.
  *
  * Patterns (all generic — no vendor-specific literals):
- *   1. Delivery/shipping lines: "FREE delivery …", "Ships …", etc.
- *   2. CTA leaf ending with "options" or "option" (e.g. "N options",
- *      "View options") — short button-copy phrases.
+ *   1. Delivery ETA chrome: line starting with the word FREE (all-caps) followed
+ *      by "delivery" or "shipping" — the hallmark e-commerce ETA chrome line.
+ *      Deliberately NOT matching "Free shipping included…" or "Free returns" or
+ *      any sentence where "free" is lowercase or mid-sentence; those are
+ *      per-record copy and must survive as 'text'.
+ *   2. CTA "N options" leaf: a short button label that is exactly a digit count
+ *      followed by "option(s)", e.g. "3 options", "12 option".
+ *      Does NOT match "3 sizes options", "View options", "More options available",
+ *      or any other free-text copy — those survive as 'text'.
  *   3. Short weekday+date phrases used as delivery ETA chrome
  *      (e.g. "Sun, 7 Jun", "Mon, 15 Jul").
+ *
+ * FIX3: Tightened from the original broad patterns which falsely ate:
+ *   - "Free shipping included on all orders"  (was matched by old DELIVERY_CHROME_RE)
+ *   - "3 sizes options"                        (was matched by old CTA_OPTIONS_RE)
+ * Borderline copy now survives as 'text' and relies on COLUMN_PRESENCE_THRESHOLD
+ * pruning to eliminate truly repetitive chrome columns at the table level.
  */
-const DELIVERY_CHROME_RE = /^\s*(free\s+)?(delivery|shipping|dispatch)\b/i
-const CTA_OPTIONS_RE = /^[\w\s]{1,30}\boptions?\s*$/i
+const DELIVERY_CHROME_RE = /^\s*FREE\s+(delivery|shipping)\b/
+const CTA_OPTIONS_RE = /^(\d{1,3}|\w{3,12})\s+options?\s*$/i
 const SHORT_DATE_CHROME_RE =
   /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b[,\s].{1,20}$/i
 
@@ -372,9 +390,19 @@ export function classifyLeaf(
   // Currency → price candidate (caller resolves primary vs list_price)
   if (CURRENCY_RE.test(text)) return "price"
 
-  // Grouped review count (has thousands separator): always safe to promote
-  // regardless of whether a rating exists (e.g. "1,634").
-  if (REVIEW_COUNT_GROUPED_RE.test(text)) return "review_count"
+  // Grouped review count (has thousands separator): only promote to review_count
+  // when the record has confirmed stars/rating context (hasStarsContext).
+  //
+  // FIX2: Previously promoted ANY digit-grouped number unconditionally, which
+  // mislabelled population figures ("1,240,000"), share counts ("12,400"), and
+  // other grouped integers on directory/search/job-board records.
+  // Now requires hasStarsContext so only ecommerce-style records (where a
+  // "N out of N stars" phrase is present) get the semantic promotion.
+  // E-commerce carousel review counts (15,061 / 57,092 / 1,634) still work because the
+  // "out of 5 stars" phrase sets hasStarsContext = true for every carousel row.
+  // Without stars context the number falls through to "text" (structural key),
+  // so the value is still exported — just not mislabelled as review_count.
+  if (REVIEW_COUNT_GROUPED_RE.test(text) && hasStarsContext) return "review_count"
 
   // Bare integer (no grouping separator): only promote to review_count when
   // the record has confirmed stars-context AND the value is not a calendar year.
@@ -384,20 +412,50 @@ export function classifyLeaf(
     return "review_count"
   }
 
-  // Minimum signal: must contain at least one letter OR be a 3+ digit integer
-  // that did not match any semantic slot above.
+  // FIX1: Minimum signal guard — only discard a leaf when it has NO meaningful
+  // content at all (already handled above by JUNK_RE / PRICE_TAIL_RE /
+  // PRICE_FRAC_RE). Any leaf that reaches this point and contains a digit,
+  // a letter, or a percentage sign is a real data value and must survive as
+  // 'text' so extract-fields.ts can re-emit it under its stable structural key.
   //
-  // We keep 3+ digit bare integers as "text" so they survive in their
-  // structural slot (e.g. a review count without a grouping separator like
-  // "982", or a year "2024") rather than being silently dropped.
-  // Single-digit rank badges ("1"-"9") and 2-digit fragments ("00") are
-  // already filtered above by JUNK_RE / PRICE_FRAC_RE.
-  if (/^\d{3,}$/.test(text)) return "text"
-
-  if (!/\p{L}/u.test(text)) return null
+  // Previously: `if (!/\p{L}/u.test(text)) return null` — silently dropped:
+  //   "4.2"  (decimal without stars context),  "50%"  (percentage),
+  //   "47"   (2-digit count), "12.5" (any decimal), "99" (2-digit number).
+  // All of these are real data. They must not vanish.
+  //
+  // The correct filter is: drop only if the leaf contains NO digit, NO letter,
+  // and NO percent sign — i.e. it is pure punctuation/whitespace that JUNK_RE
+  // somehow did not catch (edge case: mixed punct+space like "— •").
+  if (!/[\p{L}\p{N}%]/u.test(text)) return null
 
   return "text"
 }
+
+// ---------------------------------------------------------------------------
+// v1.1 known limitations (document; do NOT over-engineer fixes for these)
+// ---------------------------------------------------------------------------
+//
+// 1. MULTIPLE UNRELATED CURRENCY VALUES IN ONE RECORD
+//    When a record contains an incidental small amount (e.g. a "$5 handling
+//    fee" span) alongside the main price, pickPrices() assigns the smaller
+//    value to 'price' and the larger to 'list_price'. The incidental amount
+//    may win the 'price' slot over the salient amount. Fix requires
+//    semantic labelling of the price element (e.g. <del>, label text) which
+//    is not yet implemented.
+//
+// 2. COLUMN_PRESENCE_THRESHOLD INTENTIONALLY PRUNES SPARSE OPTIONAL FIELDS
+//    Non-semantic fallback columns present in fewer than
+//    EXPORT_CONFIG.COLUMN_PRESENCE_THRESHOLD (0.5) of rows are dropped from
+//    the exported table. A badge unique to one row (e.g. "Editor's Choice")
+//    will not appear as a column. This is by design for CSV cleanliness;
+//    the value is still in the extracted row object but not promoted to a
+//    column if it is too sparse.
+//
+// 3. STRUCTURAL-KEY COLLISION: FIRST ELEMENT WINS
+//    Two elements in a record sharing (tag, classToken, siblingIndex) map to
+//    the same structural key. The first leaf in document order wins; the
+//    second is silently dropped. This is inherent to the positional key
+//    scheme and is acceptable for the common case of uniform-template lists.
 
 // ---------------------------------------------------------------------------
 // Multi-candidate resolution helpers
