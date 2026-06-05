@@ -94,19 +94,18 @@ describe("extractRow — directory fixture with HTML entities", () => {
     const doc = loadFixture("directory")
     const result = detectRecords(doc.body)
 
-    // Plaza Café has "Coffee &amp; Brunch" in a span — find it
+    // "Harbor &amp; Grill" has an entity in the anchor text — find it
     const records = result.chosen!.records
-    const plazaRecord = records.find((r) =>
-      r.textContent?.includes("Plaza Café")
+    const harborRecord = records.find((r) =>
+      r.textContent?.includes("Harbor")
     )
-    expect(plazaRecord).toBeDefined()
+    expect(harborRecord).toBeDefined()
 
-    const row = extractRow(plazaRecord!)
-    const values = Object.values(row)
-    // The entity-decoded value should contain & not &amp;
-    const categoryValue = values.find((v) => v.includes("Coffee"))
-    expect(categoryValue).toBeTruthy()
-    expect(categoryValue).toContain("&")
-    expect(categoryValue).not.toContain("&amp;")
+    const row = extractRow(harborRecord!)
+    // Title is captured from the anchor and entity-decoded
+    const titleValue = row["title"]
+    expect(titleValue).toBeTruthy()
+    expect(titleValue).toContain("&")
+    expect(titleValue).not.toContain("&amp;")
   })
 })

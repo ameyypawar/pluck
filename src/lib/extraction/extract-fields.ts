@@ -104,8 +104,8 @@ function anchorVisibleText(a: HTMLAnchorElement): string {
  *               duplicates), collapse self-doubled values and substring
  *               redundancies, classify each by generic content pattern into
  *               semantic keys: title / rating / review_count / bought /
- *               price / list_price. Unknown leaves become text_0..text_N
- *               fallback columns (capped).
+ *               price / list_price. Unknown / boilerplate leaves are dropped
+ *               to prevent cross-row positional key misalignment.
  *
  * HTML entities in text values are decoded via `decodeEntities`.
  * No DOM mutations. No vendor-specific selectors or class names.
@@ -147,7 +147,6 @@ export function extractRow(record: Element): ExtractedRow {
 
   // Classify each leaf
   const priceLeaves: typeof leaves = []
-  const listPriceLeaves: typeof leaves = []
   let ratingAssigned = false
   let reviewCountAssigned = false
   const textLeaves: typeof leaves = []
@@ -182,7 +181,9 @@ export function extractRow(record: Element): ExtractedRow {
       continue
     }
 
-    if (kind === "review_count" && ratingAssigned && !reviewCountAssigned) {
+    // review_count: promote on first-seen, independent of whether a rating was
+    // already found (document order may put count before rating in some sites).
+    if (kind === "review_count" && !reviewCountAssigned) {
       row["review_count"] = decoded
       reviewCountAssigned = true
       continue
@@ -199,9 +200,11 @@ export function extractRow(record: Element): ExtractedRow {
       continue
     }
 
-    if (kind === "text" || kind === "review_count") {
+    if (kind === "text") {
       textLeaves.push({ ...leaf, text: decoded })
     }
+    // "review_count" leaves that were not promoted (reviewCountAssigned already
+    // set) are intentionally discarded — they are numeric fragments, not titles.
   }
 
   // If no visible price leaves were found, try to recover from hidden/off-screen
@@ -226,18 +229,10 @@ export function extractRow(record: Element): ExtractedRow {
   const bestTitle = titleFromAnchor ?? titleLeafText
   if (bestTitle) row["title"] = bestTitle
 
-  // Fallback: remaining text leaves that weren't promoted to a semantic field
-  // (capped at 4 to avoid runaway columns)
-  const MAX_TEXT_FALLBACK = 4
-  let textIdx = 0
-  for (const leaf of textLeaves) {
-    if (textIdx >= MAX_TEXT_FALLBACK) break
-    // Skip if this leaf's text matches the title or any already-assigned value
-    if (leaf.text === bestTitle) continue
-    if (Object.values(row).includes(leaf.text)) continue
-    row[`text_${textIdx}`] = leaf.text
-    textIdx++
-  }
+  // No text_N fallback columns: unclassified leaves (delivery info, deal badges,
+  // rank numbers, CTA copy) are transient UI chrome whose document-order position
+  // varies by record due to optional elements, causing cross-row key misalignment.
+  // Omitting them yields a stable 6-8 column semantic schema.
 
   return row
 }

@@ -192,16 +192,30 @@ export function dedupeSubstrings(leaves: VisibleLeaf[]): VisibleLeaf[] {
 /**
  * Collapses a string that consists of the same value repeated twice adjacently,
  * e.g. "₹1,295.00₹1,295.00" → "₹1,295.00".
+ *
+ * Whitespace-insensitive: normalises runs of whitespace before comparing halves,
+ * so irregular spacing between the two copies does not prevent collapse.
  */
 function collapseSelfDouble(s: string): string {
-  const half = Math.floor(s.length / 2)
+  // Normalise internal whitespace for comparison
+  const norm = s.trim().replace(/\s+/g, " ")
+  const half = Math.floor(norm.length / 2)
   if (half < 2) return s
-  const first = s.slice(0, half)
-  if (s === first + first) return first
-  // Also handle "valueAvalueA" where first includes trailing whitespace
-  const trimFirst = s.slice(0, half).trimEnd()
-  const rest = s.slice(trimFirst.length).trimStart()
-  if (rest === trimFirst) return trimFirst
+
+  // Exact even-split check on normalised string
+  const normFirst = norm.slice(0, half)
+  if (norm === normFirst + normFirst) return normFirst.trimEnd()
+
+  // Whitespace-tolerant split: find all positions of the first char and try
+  // each as a potential midpoint
+  const trimmed = norm.trimEnd()
+  for (let i = 2; i < trimmed.length - 1; i++) {
+    const candidate = trimmed.slice(0, i).trimEnd()
+    if (candidate.length < 2) continue
+    const rest = trimmed.slice(i).trimStart()
+    if (rest === candidate) return candidate
+  }
+
   return s
 }
 
@@ -221,10 +235,18 @@ const CURRENCY_RE = /[\p{Sc}]\s?[\d.,]+/u
 const RATING_RE = /^[\d.]+\s+out\s+of\s+\d+\s+stars?$/i
 
 /**
- * Review-count pattern: a standalone number (possibly with grouping separators).
- * Intentionally broad; used only after a prior rating leaf has been seen.
+ * Bare numeric rating: a single decimal number in the 0–5 range with exactly
+ * one decimal digit (e.g. "4.7", "3.9"). Used on plainer sites that do not
+ * include the "out of N stars" phrase.
  */
-const REVIEW_COUNT_RE = /^\d{1,3}([.,]\d{3})*$/
+const BARE_RATING_RE = /^[0-5]\.\d$/
+
+/**
+ * Review-count pattern: a standalone number (possibly with grouping separators).
+ * Requires at least 2 digits (bare single digit "1", "2" from rank badges must
+ * not be misclassified), or grouping separators present (e.g. "1,634").
+ */
+const REVIEW_COUNT_RE = /^\d{1,3}([.,]\d{3})+$|^\d{2,}$/
 
 /**
  * "Bought/sold in past N" trailing social-proof signal.
@@ -259,8 +281,9 @@ export function classifyLeaf(text: string): FieldKind | null {
   // Drop bare two-digit fractions that look like ".00" tails
   if (PRICE_FRAC_RE.test(text) && !CURRENCY_RE.test(text)) return null
 
-  // Rating
+  // Rating: "N.N out of N stars" phrase or bare decimal in the 0–5 range
   if (RATING_RE.test(text)) return "rating"
+  if (BARE_RATING_RE.test(text)) return "rating"
 
   // Bought/sold signal
   if (BOUGHT_RE.test(text)) return "bought"
@@ -289,11 +312,27 @@ interface PriceLeaf {
   value: number
 }
 
-/** Parse currency value out of a leaf text. Returns NaN if not parseable. */
+/** Parse currency value out of a leaf text. Returns NaN if not parseable.
+ *
+ * Handles both Anglo (1,295.00) and European (1.295,00) numeric formats by
+ * detecting which separator (. or ,) is used as the decimal marker (the one
+ * appearing last, followed by exactly 1-2 digits at the end of the number).
+ */
 function parseCurrencyValue(text: string): number {
-  // Strip currency symbol and separators, keep decimal point
-  const cleaned = text.replace(/[^\d.]/g, "")
-  return parseFloat(cleaned)
+  // Strip any non-numeric prefix label (e.g. "List: $49.99" → "$49.99")
+  const stripped = text.replace(/^[^0-9\p{Sc}]+/u, "")
+  // Extract the numeric portion: digits plus . and , separators
+  const m = stripped.match(/([\d.,]+)/)
+  if (!m) return NaN
+  const raw = m[1]
+  // Detect European format: last separator is comma followed by 1-2 digits
+  // e.g. "1.295,00" — comma is decimal, dots are thousands
+  if (/,\d{1,2}$/.test(raw) && raw.includes(".")) {
+    // European: strip dots (thousands), replace comma with dot (decimal)
+    return parseFloat(raw.replace(/\./g, "").replace(",", "."))
+  }
+  // Anglo/Indian format: strip commas (thousands), keep dot (decimal)
+  return parseFloat(raw.replace(/,/g, ""))
 }
 
 /**
@@ -306,16 +345,24 @@ function parseCurrencyValue(text: string): number {
  *   - The larger value is the list/original price.
  * When there is only 1, it is the primary price.
  */
+/** Strip a label prefix from a price string, leaving only the currency+amount.
+ * e.g. "List: $49.99" → "$49.99"
+ */
+function stripPriceLabel(text: string): string {
+  // Match a leading label: non-digit, non-currency chars before a currency symbol
+  return text.replace(/^[^0-9\p{Sc}]+(?=[\p{Sc}\d])/u, "").trim()
+}
+
 export function pickPrices(
   priceLeaves: VisibleLeaf[]
 ): { price: string; listPrice: string } {
   if (priceLeaves.length === 0) return { price: "", listPrice: "" }
 
   const parsed: PriceLeaf[] = priceLeaves
-    .map((l) => ({ text: l.text, value: parseCurrencyValue(l.text) }))
+    .map((l) => ({ text: stripPriceLabel(l.text), value: parseCurrencyValue(l.text) }))
     .filter((p) => !isNaN(p.value))
 
-  if (parsed.length === 0) return { price: priceLeaves[0].text, listPrice: "" }
+  if (parsed.length === 0) return { price: stripPriceLabel(priceLeaves[0].text), listPrice: "" }
   if (parsed.length === 1) return { price: parsed[0].text, listPrice: "" }
 
   // Sort ascending: smallest = current price, largest = list price

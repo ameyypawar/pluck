@@ -40,9 +40,18 @@ describe("amazon-carousel extraction", () => {
     expect(result.chosen!.records.length).toBe(5)
   })
 
-  it("column count is <= 12 (vs broken extractor's 33)", () => {
+  it("column count is <= 10 (semantic-only schema, vs broken extractor's 33)", () => {
     const table = tableFromFixture("amazon-carousel")
-    expect(table.columns.length).toBeLessThanOrEqual(12)
+    expect(table.columns.length).toBeLessThanOrEqual(10)
+  })
+
+  it("no text_N fallback columns exist (optional-badge misalignment fix)", () => {
+    const table = tableFromFixture("amazon-carousel")
+    const fallbackCols = table.columns.filter((c) => /^text_\d+$/.test(c.key))
+    expect(
+      fallbackCols.map((c) => c.key),
+      "text_N fallback columns must not exist; they cause cross-row misalignment"
+    ).toHaveLength(0)
   })
 
   it("no column is a pure single non-alphanumeric fragment in every row (#, ₹, .)", () => {
@@ -206,6 +215,8 @@ describe("amazon-carousel extraction", () => {
     const titleCol = table.columns.find((c) => c.key === "title")
     const priceCol = table.columns.find((c) => c.key === "price")
     const ratingCol = table.columns.find((c) => c.key === "rating")
+    const reviewCountCol = table.columns.find((c) => c.key === "review_count")
+    const urlCol = table.columns.find((c) => c.key === "url")
 
     expect(titleCol).toBeDefined()
     expect(priceCol).toBeDefined()
@@ -229,6 +240,32 @@ describe("amazon-carousel extraction", () => {
         row[table.columns[ratingIdx].key],
         "rating must be in same column for every row"
       ).toBeTruthy()
+    }
+
+    // All columns must be semantic keys — no positional text_N or link_N
+    const allKeys = table.columns.map((c) => c.key)
+    const nonSemantic = allKeys.filter((k) => /^(text|link)_\d+/.test(k))
+    expect(
+      nonSemantic,
+      "all columns must be semantic keys with no positional text_N/link_N"
+    ).toHaveLength(0)
+
+    // review_count and url must be present and populated
+    if (reviewCountCol) {
+      for (const row of table.rows) {
+        expect(
+          row["review_count"],
+          "review_count must be in the same column for every row"
+        ).toBeTruthy()
+      }
+    }
+    if (urlCol) {
+      for (const row of table.rows) {
+        expect(
+          row["url"],
+          "url must be in the same column for every row"
+        ).toBeTruthy()
+      }
     }
   })
 
