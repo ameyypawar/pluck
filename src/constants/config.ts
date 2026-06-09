@@ -17,14 +17,7 @@ export const DETECTION_CONFIG = {
    * most child tags but differ in optional children (colour swatch, coupon
    * badge, etc.) still cluster together.
    */
-  TOLERANT_JACCARD: 0.6,
-
-  /**
-   * Minimum number of structural-peer wrapper containers required before the
-   * mergeStructuralPeers pass collapses them into a single candidate. Set to 2
-   * so a single-row-wrapper grid is never touched by the merge pass.
-   */
-  MAX_PEER_WRAPPERS: 2
+  TOLERANT_JACCARD: 0.6
 } as const
 
 /**

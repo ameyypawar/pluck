@@ -12,12 +12,13 @@ import { DETECTION_CONFIG } from "~src/constants/config"
 import { isWithinSkipped, prefilter } from "./dom-prefilter"
 import { compositeScore } from "./score-signals"
 import {
+  childTagMultiset,
   groupSiblingsBySignature,
   groupSiblingsByTolerantSignature
 } from "./signature"
 import type { DetectionResult, RecordCandidate } from "./types"
 
-const { MIN_RECORDS, TOLERANT_JACCARD, MAX_PEER_WRAPPERS } = DETECTION_CONFIG
+const { MIN_RECORDS, TOLERANT_JACCARD } = DETECTION_CONFIG
 
 export interface DetectRecordsOptions {
   /** Override the minimum sibling count (default: MIN_RECORDS). */
@@ -85,148 +86,295 @@ function makeCandidate(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Global leaf-level helpers
+// ---------------------------------------------------------------------------
+
 /**
- * Returns a class-shape key for structural-peer comparison.
- * Uses the sorted class list so that "card row-item" and "row-item card" are
- * treated as the same shape. Falls back to an empty string for classless elements.
+ * Returns the "core signature" of an element: its own tag name plus a sorted,
+ * deduplicated set of its direct children's tag names.
+ *
+ * Example: DIV with children A, IMG, SPAN, SPAN → "DIV|A,IMG,SPAN"
+ *
+ * Using a set (not an ordered list) means that cross-row cards with the same
+ * tag composition hash identically regardless of child ordering or row/depth.
+ * Reuses childTagMultiset from signature.ts.
  */
-function classShape(el: Element): string {
-  const cls = el.getAttribute("class") ?? ""
-  return cls
-    .split(/\s+/)
-    .filter(Boolean)
-    .sort()
-    .join(" ")
+function coreSignature(el: Element): string {
+  const tags = [...childTagMultiset(el).keys()].sort().join(",")
+  return `${el.tagName}|${tags}`
 }
 
 /**
- * Merges per-row-wrapper candidates whose containers are structural peers
- * (same parent, same tag, same class-shape) into a single candidate whose
- * container is the common ancestor.
- *
- * Only triggers when there are at least MAX_PEER_WRAPPERS containers with the
- * same core signature — a single-row grid is left untouched.
- *
- * The merged candidate's signature is the shared core signature.
- * The merged candidate's container is the grandparent (common ancestor).
- *
- * Subsumed per-row candidates are dropped from the output.
+ * Returns the lowest common ancestor of a set of elements.
+ * Intersects ancestor chains from the root down; returns the deepest element
+ * that is an ancestor of (or equal to) every element in the set.
  */
-function mergeStructuralPeers(
-  candidates: RecordCandidate[],
-  skipSet: Set<Element>,
-  root: Element
-): RecordCandidate[] {
-  // Group candidates by their core signature
-  const bySig = new Map<string, RecordCandidate[]>()
-  for (const c of candidates) {
-    const existing = bySig.get(c.signature)
-    if (existing) {
-      existing.push(c)
-    } else {
-      bySig.set(c.signature, [c])
+function lowestCommonAncestor(elements: Element[]): Element {
+  if (elements.length === 0) throw new Error("lowestCommonAncestor: empty array")
+  if (elements.length === 1) return elements[0].parentElement ?? elements[0]
+
+  // Build ancestor chain for the first element (root → el, stored deepest-first)
+  function ancestorChain(el: Element): Element[] {
+    const chain: Element[] = []
+    let cur: Element | null = el
+    while (cur) {
+      chain.push(cur)
+      cur = cur.parentElement
     }
+    chain.reverse() // now [document.documentElement, ..., el]
+    return chain
   }
 
-  const merged: RecordCandidate[] = []
-  const subsumed = new Set<RecordCandidate>()
+  let chain = ancestorChain(elements[0])
 
-  for (const [sig, group] of bySig) {
-    if (group.length < MAX_PEER_WRAPPERS) continue
-
-    // Find structural-peer subsets: containers that share the same grandparent,
-    // same own tagName, and same class-shape.
-    const peerMap = new Map<string, RecordCandidate[]>()
-
-    for (const c of group) {
-      const gp = c.container.parentElement?.parentElement
-      if (!gp) continue
-      // Grandparent must not be in the skip-set
-      if (isWithinSkipped(gp, skipSet, root)) continue
-
-      const key = `${gp.tagName}::${gp.getAttribute("class") ?? ""}` +
-        `@@${c.container.tagName}::${classShape(c.container)}`
-      const existing = peerMap.get(key)
-      if (existing) {
-        existing.push(c)
+  for (let i = 1; i < elements.length; i++) {
+    const other = ancestorChain(elements[i])
+    // Intersect: find how many leading elements are equal
+    const len = Math.min(chain.length, other.length)
+    let commonLen = 0
+    for (let j = 0; j < len; j++) {
+      if (chain[j] === other[j]) {
+        commonLen = j + 1
       } else {
-        peerMap.set(key, [c])
+        break
       }
     }
-
-    for (const peers of peerMap.values()) {
-      if (peers.length < MAX_PEER_WRAPPERS) continue
-
-      // Verify all peer containers actually share the same immediate parent
-      const parentEl = peers[0].container.parentElement
-      if (!parentEl) continue
-      if (!peers.every((p) => p.container.parentElement === parentEl)) continue
-
-      // The common ancestor is the grandparent = parentEl
-      const commonAncestor = parentEl
-
-      // Union all records
-      const allRecords = peers.flatMap((p) => p.records)
-
-      // Build merged candidate
-      const mergedCandidate = makeCandidate(commonAncestor, allRecords, sig)
-
-      merged.push(mergedCandidate)
-      for (const p of peers) {
-        subsumed.add(p)
-      }
-    }
+    chain = chain.slice(0, commonLen)
   }
 
-  // Return: non-subsumed originals + merged candidates
-  return [
-    ...candidates.filter((c) => !subsumed.has(c)),
-    ...merged
-  ]
+  return chain[chain.length - 1] ?? elements[0]
 }
 
 /**
- * Suppresses inner candidates that are fully contained within outer candidates'
- * records, when the outer candidate is viable (score ≥ inner score).
+ * Walks every non-skipped element under `root`; accumulates all elements
+ * sharing a coreSignature into groups regardless of which parent contains them.
+ * Drops groups smaller than minRecords. For each retained group, computes the
+ * lowest common ancestor as the container and builds a candidate.
  *
- * For each (outer, inner) pair: if outer.container.contains(inner.container)
- * AND a sampled inner record is a descendant of some outer record
- * AND outer.score >= inner.score → drop inner.
- *
- * This prevents a deal-panel nested inside a card from outscoring the card cluster.
+ * LCA-sanity guard: rejects a group whose LCA is `root` or `document.body`
+ * when its members span genuinely unrelated subtrees (max depth gap > 4).
+ * This is conservative — the prefilter has already excised chrome and ads.
  */
-function suppressSubsumedCandidates(
+function collectGlobalSignatureCandidates(
+  root: Element,
+  skipSet: Set<Element>,
+  minRecords: number
+): RecordCandidate[] {
+  const bySig = new Map<string, Element[]>()
+
+  // Iterative walk to avoid call-stack limits on deep DOMs
+  const stack: Element[] = [root]
+  while (stack.length > 0) {
+    const el = stack.pop()!
+    if (isWithinSkipped(el, skipSet, root)) continue
+
+    const sig = coreSignature(el)
+    const existing = bySig.get(sig)
+    if (existing) {
+      existing.push(el)
+    } else {
+      bySig.set(sig, [el])
+    }
+
+    for (const child of Array.from(el.children)) {
+      stack.push(child)
+    }
+  }
+
+  const candidates: RecordCandidate[] = []
+
+  for (const [sig, rawMembers] of bySig) {
+    if (rawMembers.length < minRecords) continue
+
+    // Ancestor-collapse: when a group contains both an ancestor and its
+    // descendants, keep only the DEEPEST (most specific) elements. An element A
+    // is ancestral to B when B.compareDocumentPosition(A) & DOCUMENT_POSITION_CONTAINS.
+    // This prevents grid-root (which contains rows) from joining the same
+    // candidate group as the rows themselves when they share a coreSignature.
+    const memberSet = new Set(rawMembers)
+    const collapsed: Element[] = rawMembers.filter((el) => {
+      // Keep el only if no other member is an ancestor of el
+      let cur: Element | null = el.parentElement
+      while (cur) {
+        if (memberSet.has(cur)) return false // cur is an ancestor of el in group
+        cur = cur.parentElement
+      }
+      return true
+    })
+
+    if (collapsed.length < minRecords) continue
+
+    // Sort into document order using compareDocumentPosition so that
+    // record[0] is the first element in the DOM (matches extraction expectations).
+    const inOrder = collapsed.slice().sort((a, b) => {
+      const rel = a.compareDocumentPosition(b)
+      if (rel & Node.DOCUMENT_POSITION_FOLLOWING) return -1 // a before b
+      if (rel & Node.DOCUMENT_POSITION_PRECEDING) return 1  // a after b
+      return 0
+    })
+
+    const lca = lowestCommonAncestor(inOrder)
+
+    // LCA-sanity guard: reject when LCA is document.body and members span
+    // unrelated subtrees (large depth gap indicates disparate page sections).
+    // Conservative threshold (>4) to avoid blocking legitimate cross-row grids
+    // where all cards share the same DOM depth.
+    if (lca.tagName === "BODY") {
+      const depths = inOrder.map(domDepth)
+      const minD = Math.min(...depths)
+      const maxD = Math.max(...depths)
+      if (maxD - minD > 4) {
+        continue
+      }
+    }
+
+    candidates.push(makeCandidate(lca, inOrder, sig))
+  }
+
+  return candidates
+}
+
+// ---------------------------------------------------------------------------
+// Leaf-descent: selectFinestRepeatedUnit
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true when a coreSignature represents a non-trivial (non-leaf) element.
+ * A leaf element has an empty child-tag set: "SPAN|", "P|", "A|", "IMG|", etc.
+ * Only non-leaf targets are valid descent targets for Rule (a) and Rule (b).
+ *
+ * This prevents "card→sub-field" false descent: a card DIV with 3 SPAN children
+ * should NOT be dropped in favour of those leaf SPAN elements.
+ */
+function signatureIsNonLeaf(sig: string): boolean {
+  const pipe = sig.indexOf("|")
+  if (pipe === -1) return false
+  return sig.slice(pipe + 1).trim().length > 0
+}
+
+/**
+ * Replaces suppressSubsumedCandidates. Iterates to a fixpoint (capped at
+ * DOM depth) applying two signature-based descent rules:
+ *
+ *   Rule (a): drop X in favor of Y when EACH of X's records contains
+ *             ≥ MIN_RECORDS children whose coreSignature equals Y.signature,
+ *             AND Y.signature is a non-leaf element (has element children).
+ *             This collapses row-wrappers into the card-level candidate at
+ *             any row count, without using Node.contains.
+ *
+ *   Rule (b): drop X in favor of Y when EACH of X's records has exactly one
+ *             element child whose coreSignature equals Y.signature AND that
+ *             child is the record's ONLY element child (pure single-child wrap),
+ *             AND Y.signature is a non-leaf element.
+ *             This unwraps col→card single-child wrappers.
+ *
+ * When neither rule relates two candidates, both are kept; the final score
+ * sort + Lever C decide.
+ */
+function selectFinestRepeatedUnit(
   candidates: RecordCandidate[]
 ): RecordCandidate[] {
-  const suppressed = new Set<RecordCandidate>()
+  const MAX_ITER = 30 // safe upper bound for realistic DOM depths
 
-  for (let i = 0; i < candidates.length; i++) {
-    const outer = candidates[i]
-    for (let j = 0; j < candidates.length; j++) {
-      if (i === j) continue
-      if (suppressed.has(outer)) continue
-      const inner = candidates[j]
-      if (suppressed.has(inner)) continue
+  let current = candidates.slice()
 
-      // Containment: outer container must contain inner container
-      if (!outer.container.contains(inner.container)) continue
+  for (let iter = 0; iter < MAX_ITER; iter++) {
+    const dropped = new Set<RecordCandidate>()
 
-      // Verify a sampled inner record is a descendant of some outer record
-      const sampleInner = inner.records[0]
-      if (!sampleInner) continue
-      const innerDescendsFromOuter = outer.records.some((outerRecord) =>
-        outerRecord.contains(sampleInner)
-      )
-      if (!innerDescendsFromOuter) continue
+    for (let xi = 0; xi < current.length; xi++) {
+      if (dropped.has(current[xi])) continue
+      const x = current[xi]
 
-      // Score gate: only suppress when outer is viable (score ≥ inner)
-      if (outer.score < inner.score) continue
+      for (let yi = 0; yi < current.length; yi++) {
+        if (xi === yi) continue
+        if (dropped.has(current[yi])) continue
+        const y = current[yi]
 
-      suppressed.add(inner)
+        // Only descend into non-leaf targets — leaf elements (SPAN|, P|, A|, IMG|)
+        // are sub-fields, not card-level records worth preferring over X.
+        if (!signatureIsNonLeaf(y.signature)) continue
+
+        // Guard: Y must have the same record count as X for Rule (b), or more
+        // records for Rule (a). Tracked below per-rule for clarity.
+
+        // Rule (a): each of X's records contains ≥ MIN_RECORDS children with
+        // coreSignature === Y.signature → X is a row-wrapper, Y is the finer unit.
+        // Y must have strictly more records than X (row wrappers → cards multiplies count).
+        if (y.records.length > x.records.length) {
+          const ruleA = x.records.every((rec) => {
+            let count = 0
+            for (const child of Array.from(rec.children)) {
+              if (coreSignature(child) === y.signature) count++
+            }
+            return count >= MIN_RECORDS
+          })
+          if (ruleA) {
+            dropped.add(x)
+            break
+          }
+        }
+
+        // Rule (b): each of X's records has exactly one element child with
+        // coreSignature === Y.signature → X is a single-child wrapper, unwrap it.
+        // Y must have exactly the same count as X (one-to-one: col→card).
+        if (y.records.length === x.records.length) {
+          const ruleB = x.records.every((rec) => {
+            const matching = Array.from(rec.children).filter(
+              (child) => coreSignature(child) === y.signature
+            )
+            return matching.length === 1 && rec.children.length === 1
+          })
+          if (ruleB) {
+            dropped.add(x)
+            break
+          }
+        }
+      }
+    }
+
+    if (dropped.size === 0) break // fixpoint reached
+    current = current.filter((c) => !dropped.has(c))
+  }
+
+  return current
+}
+
+// ---------------------------------------------------------------------------
+// Deduplication helper
+// ---------------------------------------------------------------------------
+
+/**
+ * Deduplicates candidates by (container, signature) pair.
+ * When two candidates have the same container + signature, keeps the one with
+ * the higher record count (global walk may capture more members than per-parent).
+ */
+function dedupeByContainerAndSignature(
+  candidates: RecordCandidate[]
+): RecordCandidate[] {
+  const seen = new Map<string, RecordCandidate>()
+
+  for (const c of candidates) {
+    // Use a combination of signature + container identity as the key
+    // Since Elements are objects we use their outerHTML prefix as a proxy;
+    // a safer approach is to track by container reference directly.
+    const existing = seen.get(c.signature)
+    if (!existing || c.records.length > existing.records.length) {
+      // Check if same container
+      if (!existing || existing.container === c.container) {
+        seen.set(c.signature, c)
+      } else {
+        // Different container — keep both by using a compound key
+        const key = `${c.signature}@@${c.container.tagName}.${c.container.getAttribute("class") ?? ""}.${c.container.getAttribute("id") ?? ""}`
+        const ex2 = seen.get(key)
+        if (!ex2 || c.records.length > ex2.records.length) {
+          seen.set(key, c)
+        }
+      }
     }
   }
 
-  return candidates.filter((c) => !suppressed.has(c))
+  return Array.from(seen.values())
 }
 
 /**
@@ -294,13 +442,18 @@ function collectCandidates(
 
   walk(root)
 
-  // Lever B: merge per-row-wrapper candidates into a single cross-wrapper candidate
-  const afterMerge = mergeStructuralPeers(candidates, skipSet, root)
+  // Global leaf-level pass: collect all elements sharing coreSignature
+  // regardless of which parent they're under (cross-row, cross-column, etc.)
+  const globalCandidates = collectGlobalSignatureCandidates(root, skipSet, minRecords)
 
-  // Lever D: suppress inner candidates fully contained within stronger outer candidates
-  const afterSuppress = suppressSubsumedCandidates(afterMerge)
+  // Combine per-parent walk results with global cross-parent results
+  const combined = dedupeByContainerAndSignature([...candidates, ...globalCandidates])
 
-  return afterSuppress.sort((a, b) => b.score - a.score)
+  // Leaf-descent: drop coarser candidates (row-wrappers, col-wrappers) in
+  // favor of the finest repeated unit (individual cards)
+  const finest = selectFinestRepeatedUnit(combined)
+
+  return finest.sort((a, b) => b.score - a.score)
 }
 
 /**
