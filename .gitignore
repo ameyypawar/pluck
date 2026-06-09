@@ -8,6 +8,8 @@
 
 # testing
 /coverage
+/tests/e2e/test-results
+/tests/e2e/detection-bundle.js
 
 # misc
 .DS_Store
