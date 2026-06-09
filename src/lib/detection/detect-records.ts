@@ -10,7 +10,7 @@
 import { DETECTION_CONFIG } from "~src/constants/config"
 
 import { isWithinSkipped, prefilter } from "./dom-prefilter"
-import { compositeScore } from "./score-signals"
+import { compositeScore, fieldRichness } from "./score-signals"
 import {
   childTagMultiset,
   groupSiblingsBySignature,
@@ -146,90 +146,233 @@ function lowestCommonAncestor(elements: Element[]): Element {
   return chain[chain.length - 1] ?? elements[0]
 }
 
+// ---------------------------------------------------------------------------
+// Tolerant global clustering helpers
+// ---------------------------------------------------------------------------
+
+/** Jaccard similarity over two tag-name Sets: |intersection| / |union|. */
+function jaccardTagSets(a: Set<string>, b: Set<string>): number {
+  let intersection = 0
+  for (const tag of a) {
+    if (b.has(tag)) intersection++
+  }
+  const union = new Set([...a, ...b]).size
+  if (union === 0) return 1
+  return intersection / union
+}
+
 /**
- * Walks every non-skipped element under `root`; accumulates all elements
- * sharing a coreSignature into groups regardless of which parent contains them.
- * Drops groups smaller than minRecords. For each retained group, computes the
- * lowest common ancestor as the container and builds a candidate.
+ * Sorts elements into document order using compareDocumentPosition.
+ * record[0] will be the first element in the DOM.
+ */
+function sortDocumentOrder(els: Element[]): Element[] {
+  return els.slice().sort((a, b) => {
+    const rel = a.compareDocumentPosition(b)
+    if (rel & Node.DOCUMENT_POSITION_FOLLOWING) return -1 // a before b
+    if (rel & Node.DOCUMENT_POSITION_PRECEDING) return 1  // a after b
+    return 0
+  })
+}
+
+/**
+ * Given a set of elements and a candidate LCA, splits the set into independent
+ * regional sub-groups based on which immediate child of the LCA each element
+ * falls under. Returns sub-groups that each have ≥ minRecords members.
  *
- * LCA-sanity guard: rejects a group whose LCA is `root` or `document.body`
- * when its members span genuinely unrelated subtrees (max depth gap > 4).
- * This is conservative — the prefilter has already excised chrome and ads.
+ * Used for region-coherence: when the LCA is too high (main/body) and the
+ * elements actually span two distinct grid containers under it, we emit them
+ * as separate per-region candidates instead of one merged blob.
+ */
+function splitByRegion(
+  members: Element[],
+  lca: Element,
+  minRecords: number
+): Element[][] {
+  // Map each member to its sub-root under LCA (the ancestor whose parent is LCA)
+  const subRootMap = new Map<Element, Element[]>()
+
+  for (const el of members) {
+    // Walk up from el to find the direct child of LCA
+    let cur: Element | null = el
+    let subRoot: Element = el
+    while (cur && cur.parentElement !== lca) {
+      subRoot = cur
+      cur = cur.parentElement
+    }
+    if (!cur) continue // el is not a descendant of lca
+    if (cur.parentElement === lca) {
+      subRoot = cur
+    }
+    const existing = subRootMap.get(subRoot)
+    if (existing) {
+      existing.push(el)
+    } else {
+      subRootMap.set(subRoot, [el])
+    }
+  }
+
+  const groups: Element[][] = []
+  for (const group of subRootMap.values()) {
+    if (group.length >= minRecords) {
+      groups.push(group)
+    }
+  }
+  return groups
+}
+
+/**
+ * Walks every non-skipped element under `root`; uses TOLERANT Jaccard-based
+ * clustering over child-tag SETS (not exact coreSignature) to group elements
+ * that share the same structural "shape" even with optional children varying.
+ *
+ * Cluster key: `tagName|sorted(intersection-of-all-member-tag-sets)` (the
+ * "core" signature: tags present in ALL cluster members).
+ *
+ * Drops clusters smaller than minRecords.
+ *
+ * Region coherence: when a cluster's LCA contains ≥2 independent sub-container
+ * subtrees that each hold ≥ minRecords cluster members, the cluster is split
+ * into per-region candidates — preventing two unrelated same-structure grids
+ * from cross-merging into a single blob.
+ *
+ * Also ensures an anchor (`A|*`) cluster is suppressed when a richer enclosing
+ * card-level candidate already captures the same elements.
  */
 function collectGlobalSignatureCandidates(
   root: Element,
   skipSet: Set<Element>,
   minRecords: number
 ): RecordCandidate[] {
-  const bySig = new Map<string, Element[]>()
-
-  // Iterative walk to avoid call-stack limits on deep DOMs
+  // Collect all non-skipped elements in document order (iterative walk)
+  const allElements: Element[] = []
   const stack: Element[] = [root]
   while (stack.length > 0) {
     const el = stack.pop()!
     if (isWithinSkipped(el, skipSet, root)) continue
+    allElements.push(el)
+    // Push children in reverse order so first child is processed first
+    for (let i = el.children.length - 1; i >= 0; i--) {
+      stack.push(el.children[i] as Element)
+    }
+  }
 
-    const sig = coreSignature(el)
-    const existing = bySig.get(sig)
+  // Pre-compute child-tag sets for each element
+  const tagSetCache = new Map<Element, Set<string>>()
+  for (const el of allElements) {
+    tagSetCache.set(el, childTagMultiset(el))
+  }
+
+  // Group by own tagName first (elements of different tags can't cluster together)
+  const byTagName = new Map<string, Element[]>()
+  for (const el of allElements) {
+    const tag = el.tagName
+    const existing = byTagName.get(tag)
     if (existing) {
       existing.push(el)
     } else {
-      bySig.set(sig, [el])
-    }
-
-    for (const child of Array.from(el.children)) {
-      stack.push(child)
+      byTagName.set(tag, [el])
     }
   }
 
   const candidates: RecordCandidate[] = []
 
-  for (const [sig, rawMembers] of bySig) {
-    if (rawMembers.length < minRecords) continue
+  for (const [tagName, tagMembers] of byTagName) {
+    // Greedy clustering within elements sharing the same tagName
+    // Seed: first ungrouped; extend by Jaccard >= TOLERANT_JACCARD vs seed
+    const assigned = new Uint8Array(tagMembers.length)
+    const clusters: Array<{ members: Element[]; tagSets: Set<string>[] }> = []
 
-    // Ancestor-collapse: when a group contains both an ancestor and its
-    // descendants, keep only the DEEPEST (most specific) elements. An element A
-    // is ancestral to B when B.compareDocumentPosition(A) & DOCUMENT_POSITION_CONTAINS.
-    // This prevents grid-root (which contains rows) from joining the same
-    // candidate group as the rows themselves when they share a coreSignature.
-    const memberSet = new Set(rawMembers)
-    const collapsed: Element[] = rawMembers.filter((el) => {
-      // Keep el only if no other member is an ancestor of el
-      let cur: Element | null = el.parentElement
-      while (cur) {
-        if (memberSet.has(cur)) return false // cur is an ancestor of el in group
-        cur = cur.parentElement
+    for (let i = 0; i < tagMembers.length; i++) {
+      if (assigned[i]) continue
+
+      const seedSet = tagSetCache.get(tagMembers[i])!
+      const cluster = {
+        members: [tagMembers[i]],
+        tagSets: [seedSet]
       }
-      return true
-    })
+      assigned[i] = 1
 
-    if (collapsed.length < minRecords) continue
-
-    // Sort into document order using compareDocumentPosition so that
-    // record[0] is the first element in the DOM (matches extraction expectations).
-    const inOrder = collapsed.slice().sort((a, b) => {
-      const rel = a.compareDocumentPosition(b)
-      if (rel & Node.DOCUMENT_POSITION_FOLLOWING) return -1 // a before b
-      if (rel & Node.DOCUMENT_POSITION_PRECEDING) return 1  // a after b
-      return 0
-    })
-
-    const lca = lowestCommonAncestor(inOrder)
-
-    // LCA-sanity guard: reject when LCA is document.body and members span
-    // unrelated subtrees (large depth gap indicates disparate page sections).
-    // Conservative threshold (>4) to avoid blocking legitimate cross-row grids
-    // where all cards share the same DOM depth.
-    if (lca.tagName === "BODY") {
-      const depths = inOrder.map(domDepth)
-      const minD = Math.min(...depths)
-      const maxD = Math.max(...depths)
-      if (maxD - minD > 4) {
-        continue
+      for (let j = i + 1; j < tagMembers.length; j++) {
+        if (assigned[j]) continue
+        const candSet = tagSetCache.get(tagMembers[j])!
+        if (jaccardTagSets(seedSet, candSet) >= TOLERANT_JACCARD) {
+          cluster.members.push(tagMembers[j])
+          cluster.tagSets.push(candSet)
+          assigned[j] = 1
+        }
       }
+
+      clusters.push(cluster)
     }
 
-    candidates.push(makeCandidate(lca, inOrder, sig))
+    for (const cluster of clusters) {
+      if (cluster.members.length < minRecords) continue
+
+      // Core signature = tagName|sorted intersection of all member tag-sets
+      const coreSet = cluster.tagSets.reduce<Set<string>>((acc, s) => {
+        for (const tag of Array.from(acc)) {
+          if (!s.has(tag)) acc.delete(tag)
+        }
+        return acc
+      }, new Set(cluster.tagSets[0]))
+      const coreSig = `${tagName}|${Array.from(coreSet).sort().join(",")}`
+
+      // Ancestor-collapse: keep only deepest (most specific) elements
+      const memberSet = new Set(cluster.members)
+      const collapsed = cluster.members.filter((el) => {
+        let cur: Element | null = el.parentElement
+        while (cur) {
+          if (memberSet.has(cur)) return false
+          cur = cur.parentElement
+        }
+        return true
+      })
+
+      if (collapsed.length < minRecords) continue
+
+      const inOrder = sortDocumentOrder(collapsed)
+      const lca = lowestCommonAncestor(inOrder)
+
+      // Region coherence: split the cluster into per-region candidates when:
+      //   1. The LCA is a page-structural container (BODY, HTML, MAIN, SECTION,
+      //      or ARTICLE) — indicating the cluster members span genuinely
+      //      independent grids rather than rows within one grid.
+      //   2. AND there are ≥2 independent sub-regions each with ≥ minRecords.
+      //
+      // This prevents two unrelated same-structure grids under a shared ancestor
+      // (e.g. two grids under <main>) from cross-merging into one blob.
+      //
+      // It does NOT split when the LCA is a generic container like <div> (grid
+      // wrappers), <ul>/<ol> (list wrappers), etc. — in those cases the sub-roots
+      // (e.g. div.row) are row-wrappers of ONE grid and must unify into one candidate.
+      const PAGE_LEVEL_TAGS = new Set(["BODY", "HTML", "MAIN", "SECTION", "ARTICLE"])
+      const lcaIsPageLevel = PAGE_LEVEL_TAGS.has(lca.tagName)
+
+      const regions = lcaIsPageLevel ? splitByRegion(inOrder, lca, minRecords) : []
+      const shouldSplit = lcaIsPageLevel && regions.length >= 2
+
+      if (shouldSplit) {
+        // Emit separate per-region candidates
+        for (const regionMembers of regions) {
+          const regionOrdered = sortDocumentOrder(regionMembers)
+          const regionLca = lowestCommonAncestor(regionOrdered)
+          candidates.push(makeCandidate(regionLca, regionOrdered, coreSig))
+        }
+      } else {
+        // LCA-sanity guard: reject when LCA is document.body and members span
+        // unrelated subtrees (large depth gap indicates disparate page sections).
+        if (lca.tagName === "BODY") {
+          const depths = inOrder.map(domDepth)
+          const minD = Math.min(...depths)
+          const maxD = Math.max(...depths)
+          if (maxD - minD > 4) {
+            continue
+          }
+        }
+
+        candidates.push(makeCandidate(lca, inOrder, coreSig))
+      }
+    }
   }
 
   return candidates
@@ -254,14 +397,36 @@ function signatureIsNonLeaf(sig: string): boolean {
 }
 
 /**
+ * Extracts the child-tag SET from a candidate signature string.
+ *
+ * Signature format: "TAGNAME|CHILD1,CHILD2,..." where the child list is the
+ * sorted intersection of all member child-tag sets.
+ *
+ * Returns an empty set for leaf signatures like "SPAN|" or "IMG|".
+ */
+function signatureToTagSet(sig: string): Set<string> {
+  const pipe = sig.indexOf("|")
+  if (pipe === -1) return new Set()
+  const childPart = sig.slice(pipe + 1).trim()
+  if (!childPart) return new Set()
+  return new Set(childPart.split(",").filter(Boolean))
+}
+
+/**
  * Replaces suppressSubsumedCandidates. Iterates to a fixpoint (capped at
  * DOM depth) applying two signature-based descent rules:
  *
  *   Rule (a): drop X in favor of Y when EACH of X's records contains
- *             ≥ MIN_RECORDS children whose coreSignature equals Y.signature,
- *             AND Y.signature is a non-leaf element (has element children).
+ *             ≥ MIN_RECORDS children whose child-tag SET is Jaccard-similar to
+ *             Y's expected tag set (Jaccard ≥ TOLERANT_JACCARD), AND Y.signature
+ *             is a non-leaf element (has element children).
  *             This collapses row-wrappers into the card-level candidate at
- *             any row count, without using Node.contains.
+ *             any row count, even when cards have variable optional children.
+ *
+ *             Richness gate: only descend when Y's fieldRichness is at least
+ *             60% of X's fieldRichness, preventing over-descent into thumbnail
+ *             strips / swatch tiles while allowing row→card descent (rows
+ *             inherit similar richness from their card descendants).
  *
  *   Rule (b): drop X in favor of Y when EACH of X's records has exactly one
  *             element child whose coreSignature equals Y.signature AND that
@@ -270,7 +435,7 @@ function signatureIsNonLeaf(sig: string): boolean {
  *             This unwraps col→card single-child wrappers.
  *
  * When neither rule relates two candidates, both are kept; the final score
- * sort + Lever C decide.
+ * sort decides.
  */
 function selectFinestRepeatedUnit(
   candidates: RecordCandidate[]
@@ -295,23 +460,51 @@ function selectFinestRepeatedUnit(
         // are sub-fields, not card-level records worth preferring over X.
         if (!signatureIsNonLeaf(y.signature)) continue
 
+        // Extract Y's expected child-tag set for tolerant child matching
+        const yTagSet = signatureToTagSet(y.signature)
+
         // Guard: Y must have the same record count as X for Rule (b), or more
         // records for Rule (a). Tracked below per-rule for clarity.
 
-        // Rule (a): each of X's records contains ≥ MIN_RECORDS children with
-        // coreSignature === Y.signature → X is a row-wrapper, Y is the finer unit.
+        // Rule (a): each of X's records contains ≥ MIN_RECORDS children whose
+        // child-tag SET is Jaccard-similar to Y's expected tag set.
+        // Uses TOLERANT matching to handle variable-optional-children cards where
+        // coreSignature varies but structural shape is the same.
         // Y must have strictly more records than X (row wrappers → cards multiplies count).
+        //
+        // Richness gate: Y must be competitively rich relative to X. When X is
+        // already the natural record level (e.g. an <li> with a title link) and Y
+        // is a data-poor sub-element (e.g. a thumbnail tile), fieldRichness(Y) will
+        // be substantially lower than fieldRichness(X). We only descend when Y's
+        // richness is at least 60% of X's richness, preventing over-descent into
+        // thumbnail strips / swatch tiles while still allowing row→card descent
+        // (where both row and card inherit similar richness from their content).
         if (y.records.length > x.records.length) {
           const ruleA = x.records.every((rec) => {
             let count = 0
             for (const child of Array.from(rec.children)) {
-              if (coreSignature(child) === y.signature) count++
+              const childSet = childTagMultiset(child)
+              // Exact coreSignature match OR tolerant Jaccard match on tag sets
+              if (
+                coreSignature(child) === y.signature ||
+                (yTagSet.size > 0 && jaccardTagSets(childSet, yTagSet) >= TOLERANT_JACCARD)
+              ) {
+                count++
+              }
             }
             return count >= MIN_RECORDS
           })
           if (ruleA) {
-            dropped.add(x)
-            break
+            // Richness gate: only descend if Y is rich enough relative to X.
+            const yRichness = fieldRichness(y.records)
+            const xRichness = fieldRichness(x.records)
+            // Allow descent when Y is at least 60% as rich as X, or when X is
+            // extremely data-poor (a pure structural wrapper with near-zero richness).
+            const richnessOk = xRichness < 0.1 || yRichness >= xRichness * 0.6
+            if (richnessOk) {
+              dropped.add(x)
+              break
+            }
           }
         }
 
@@ -345,36 +538,112 @@ function selectFinestRepeatedUnit(
 // ---------------------------------------------------------------------------
 
 /**
- * Deduplicates candidates by (container, signature) pair.
- * When two candidates have the same container + signature, keeps the one with
- * the higher record count (global walk may capture more members than per-parent).
+ * Deduplicates candidates by (container-object-identity, signature) pair.
+ *
+ * Only merges two candidates when they share BOTH the same container element
+ * object AND the same signature. In that case, keeps the one with more records.
+ *
+ * Candidates with the same signature but different containers are always kept
+ * separately — this is correct when two grids produce matching candidates (e.g.
+ * the region-split from Case C) and both must appear in the result.
  */
 function dedupeByContainerAndSignature(
   candidates: RecordCandidate[]
 ): RecordCandidate[] {
-  const seen = new Map<string, RecordCandidate>()
+  // Key: (container object, signature) pair using a WeakMap for container identity
+  // Since WeakMap requires object keys, we use a two-level approach:
+  //   containerMap: container → Map<signature, RecordCandidate>
+  const containerMap = new WeakMap<Element, Map<string, RecordCandidate>>()
+  const result: RecordCandidate[] = []
 
   for (const c of candidates) {
-    // Use a combination of signature + container identity as the key
-    // Since Elements are objects we use their outerHTML prefix as a proxy;
-    // a safer approach is to track by container reference directly.
-    const existing = seen.get(c.signature)
-    if (!existing || c.records.length > existing.records.length) {
-      // Check if same container
-      if (!existing || existing.container === c.container) {
-        seen.set(c.signature, c)
-      } else {
-        // Different container — keep both by using a compound key
-        const key = `${c.signature}@@${c.container.tagName}.${c.container.getAttribute("class") ?? ""}.${c.container.getAttribute("id") ?? ""}`
-        const ex2 = seen.get(key)
-        if (!ex2 || c.records.length > ex2.records.length) {
-          seen.set(key, c)
+    let sigMap = containerMap.get(c.container)
+    if (!sigMap) {
+      sigMap = new Map()
+      containerMap.set(c.container, sigMap)
+    }
+    const existing = sigMap.get(c.signature)
+    if (!existing) {
+      sigMap.set(c.signature, c)
+      result.push(c)
+    } else if (c.records.length > existing.records.length) {
+      // Same container + same signature: keep the one with more records
+      sigMap.set(c.signature, c)
+      // Replace in result array
+      const idx = result.indexOf(existing)
+      if (idx !== -1) result[idx] = c
+    }
+    // else: existing has same or more records → keep existing, skip c
+  }
+
+  return result
+}
+
+// ---------------------------------------------------------------------------
+// Anchor-level suppression
+// ---------------------------------------------------------------------------
+
+/**
+ * Removes candidates whose records are all bare `<A>` elements when a richer
+ * non-A candidate exists that CONTAINS those `<a>` elements as descendants.
+ *
+ * The root cause: the global pass groups inner product-link `<a>` elements from
+ * multiple row-wrappers into a cross-row A|IMG,SPAN cluster. Because
+ * avgLinkDensity() only checks *descendant* links (not the element itself),
+ * bare `<a>` records score as if they have 0 link density — making them look
+ * like product cards. This suppression step removes such anchor clusters when
+ * an enclosing richer candidate (e.g. the DIV cards) is present.
+ *
+ * A candidate is suppressed when:
+ *   1. ALL of its records have tagName === "A".
+ *   2. At least one other candidate has the same record count AND each of its
+ *      records contains (as a descendant) one of the A candidate's records.
+ *
+ * This preserves legitimate <a>-record candidates (e.g. a flat list of links
+ * with no enclosing card wrapper) by only suppressing when a richer enclosing
+ * candidate exists.
+ */
+function suppressBareAnchorCandidates(
+  candidates: RecordCandidate[]
+): RecordCandidate[] {
+  const toSuppress = new Set<RecordCandidate>()
+
+  for (const anchorCand of candidates) {
+    // Only consider candidates whose records are ALL <A> elements
+    if (!anchorCand.records.every((r) => r.tagName === "A")) continue
+
+    const anchorSet = new Set(anchorCand.records)
+
+    // Look for any other candidate with a richer enclosing structure
+    for (const enclosingCand of candidates) {
+      if (enclosingCand === anchorCand) continue
+      // Enclosing candidate must have the same record count
+      if (enclosingCand.records.length !== anchorCand.records.length) continue
+      // Records must not be <A> themselves (must be richer enclosers)
+      if (enclosingCand.records.some((r) => r.tagName === "A")) continue
+
+      // Check: each enclosing record contains at least one of the anchor's <a>s
+      const allEnclosed = enclosingCand.records.every((encRec) => {
+        // The enclosing record should contain one of the anchor's <a> elements
+        for (const a of anchorSet) {
+          // Check if encRec is an ancestor of a
+          let cur: Element | null = a.parentElement
+          while (cur) {
+            if (cur === encRec) return true
+            cur = cur.parentElement
+          }
         }
+        return false
+      })
+
+      if (allEnclosed) {
+        toSuppress.add(anchorCand)
+        break
       }
     }
   }
 
-  return Array.from(seen.values())
+  return candidates.filter((c) => !toSuppress.has(c))
 }
 
 /**
@@ -449,9 +718,18 @@ function collectCandidates(
   // Combine per-parent walk results with global cross-parent results
   const combined = dedupeByContainerAndSignature([...candidates, ...globalCandidates])
 
+  // Anchor-level suppression: remove candidates whose records are all bare <A>
+  // elements when a richer non-A candidate exists that contains those same <a>
+  // tags as descendants. A bare-<a> cluster arises when the global pass groups
+  // inner product links across row-wrappers; we want the enclosing card (DIV/LI)
+  // to be preferred over the inner anchor. This prevents link-density mis-scoring
+  // (anchor records have 0 self-link-density because querySelectorAll skips self)
+  // from accidentally elevating a structurally inferior candidate.
+  const withoutBareAnchors = suppressBareAnchorCandidates(combined)
+
   // Leaf-descent: drop coarser candidates (row-wrappers, col-wrappers) in
   // favor of the finest repeated unit (individual cards)
-  const finest = selectFinestRepeatedUnit(combined)
+  const finest = selectFinestRepeatedUnit(withoutBareAnchors)
 
   return finest.sort((a, b) => b.score - a.score)
 }
