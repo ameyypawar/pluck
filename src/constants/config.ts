@@ -9,7 +9,22 @@ export const DETECTION_CONFIG = {
 
   /** Record count at which the recordCount score component saturates (kept for
    *  back-compat; no longer used in the composite score formula). */
-  MAX_RECORDS_FOR_SCORE: 50
+  MAX_RECORDS_FOR_SCORE: 50,
+
+  /**
+   * Jaccard similarity threshold (over child-tag SETS) for the tolerant
+   * sibling grouping in groupSiblingsByTolerantSignature. Cards that share
+   * most child tags but differ in optional children (colour swatch, coupon
+   * badge, etc.) still cluster together.
+   */
+  TOLERANT_JACCARD: 0.6,
+
+  /**
+   * Minimum number of structural-peer wrapper containers required before the
+   * mergeStructuralPeers pass collapses them into a single candidate. Set to 2
+   * so a single-row-wrapper grid is never touched by the merge pass.
+   */
+  MAX_PEER_WRAPPERS: 2
 } as const
 
 /**
@@ -40,7 +55,14 @@ export const SCORE_SIGNALS = {
   RICHNESS_EXP: 2,
   SHORT_LABEL_LEN: 20,
   SHORT_LABEL_FACTOR: 0.15,
-  SCORE_NORM: 8
+  SCORE_NORM: 8,
+  /**
+   * Minimum multiplicative factor applied to the composite score for
+   * data-bearing reward. A value of 0.6 means a pure text-only list still
+   * keeps 60% of its score; a fully image+link-bearing grid keeps 100%.
+   * POSITIVE — never zeroes out a candidate.
+   */
+  DATA_BEARING_MIN: 0.6
 } as const
 
 export const HARVEST_CONFIG = {

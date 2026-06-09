@@ -12,7 +12,9 @@ import {
   avgDescendantLogSize,
   avgLinkDensity,
   compositeScore,
+  dataBearingReward,
   fieldRichness,
+  hasBackgroundImage,
   logCount,
   maybeCarouselDemotion,
   navDemotionFactor,
@@ -459,5 +461,118 @@ describe("compositeScore", () => {
     const score = compositeScore(container, records)
     // Must be well above 0 — not falsely collapsed by nav-demotion
     expect(score).toBeGreaterThan(0.1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// hasBackgroundImage
+// ---------------------------------------------------------------------------
+
+describe("hasBackgroundImage", () => {
+  it("returns true for element with inline background-image style", () => {
+    const doc = new DOMParser().parseFromString(
+      '<div style="background-image:url(/img/foo.jpg)"></div>',
+      "text/html"
+    )
+    const el = doc.querySelector("div")!
+    expect(hasBackgroundImage(el)).toBe(true)
+  })
+
+  it("returns false for element with no background-image", () => {
+    const doc = new DOMParser().parseFromString(
+      "<span>text</span>",
+      "text/html"
+    )
+    const el = doc.querySelector("span")!
+    expect(hasBackgroundImage(el)).toBe(false)
+  })
+
+  it("returns false for element with inline style but no background-image property", () => {
+    const doc = new DOMParser().parseFromString(
+      '<div style="color: red; display: block;"></div>',
+      "text/html"
+    )
+    const el = doc.querySelector("div")!
+    expect(hasBackgroundImage(el)).toBe(false)
+  })
+
+  it("does not throw in happy-dom when getComputedStyle is available but returns partial data", () => {
+    const doc = new DOMParser().parseFromString(
+      '<div class="thumb"></div>',
+      "text/html"
+    )
+    const el = doc.querySelector("div")!
+    // Must not throw — getComputedStyle may return partial/empty in happy-dom
+    expect(() => hasBackgroundImage(el)).not.toThrow()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// dataBearingReward
+// ---------------------------------------------------------------------------
+
+describe("dataBearingReward", () => {
+  it("returns 1 for records that all have <img> elements", () => {
+    const records = Array.from({ length: 5 }, () =>
+      makeEl('<div><a href="/p/1"><img src="/i.jpg"><span>Title</span></a></div>')
+    )
+    expect(dataBearingReward(records)).toBe(1)
+  })
+
+  it("returns 1 for records that all have <a> links", () => {
+    const records = Array.from({ length: 5 }, () =>
+      makeEl('<div><a href="/item/1"><span>Title</span></a><span>₹999</span></div>')
+    )
+    expect(dataBearingReward(records)).toBe(1)
+  })
+
+  it("returns >= DATA_BEARING_MIN (0.6) and never 0 for pure text-only records", () => {
+    const records = [
+      makeEl("<div><span>Item One</span></div>"),
+      makeEl("<div><span>Item Two</span></div>"),
+      makeEl("<div><span>Item Three</span></div>")
+    ]
+    const factor = dataBearingReward(records)
+    expect(factor).toBeGreaterThanOrEqual(0.6)
+    expect(factor).toBeGreaterThan(0)
+  })
+
+  it("returns 1 for empty records array", () => {
+    expect(dataBearingReward([])).toBe(1)
+  })
+
+  it("inner price-panel composite < equivalent card-cluster composite", () => {
+    // Inner deal-panel: SPAN children only, no img, no link
+    const panelDoc = new DOMParser().parseFromString(
+      `<div class="grid">
+        <div class="deal"><span class="badge">30% off</span><span class="price">₹999</span><span class="mrp">₹1,499</span></div>
+        <div class="deal"><span class="badge">30% off</span><span class="price">₹1,299</span><span class="mrp">₹1,849</span></div>
+        <div class="deal"><span class="badge">30% off</span><span class="price">₹2,499</span><span class="mrp">₹3,570</span></div>
+        <div class="deal"><span class="badge">30% off</span><span class="price">₹3,799</span><span class="mrp">₹5,427</span></div>
+        <div class="deal"><span class="badge">30% off</span><span class="price">₹899</span><span class="mrp">₹1,284</span></div>
+      </div>`,
+      "text/html"
+    )
+    const panelContainer = panelDoc.querySelector(".grid")!
+    const panelRecords = Array.from(panelContainer.children) as Element[]
+
+    // Outer card-cluster: each card has <a> with <img>
+    const cardDoc = new DOMParser().parseFromString(
+      `<div class="grid">
+        <div class="card"><a href="/i/1"><img src="/i/1.jpg"><span>Widget Alpha Pro 500 Brushed Steel</span></a><span>₹999</span></div>
+        <div class="card"><a href="/i/2"><img src="/i/2.jpg"><span>Gadget Beta Series X Titanium Frame</span></a><span>₹1,299</span></div>
+        <div class="card"><a href="/i/3"><img src="/i/3.jpg"><span>Device Gamma Ultra Slim Carbon Edition</span></a><span>₹2,499</span></div>
+        <div class="card"><a href="/i/4"><img src="/i/4.jpg"><span>Tool Delta Compact Heavy Duty Bundle</span></a><span>₹899</span></div>
+        <div class="card"><a href="/i/5"><img src="/i/5.jpg"><span>Orb Epsilon Wireless Dock Magnetic</span></a><span>₹4,199</span></div>
+      </div>`,
+      "text/html"
+    )
+    const cardContainer = cardDoc.querySelector(".grid")!
+    const cardRecords = Array.from(cardContainer.children) as Element[]
+
+    const panelScore = compositeScore(panelContainer, panelRecords)
+    const cardScore = compositeScore(cardContainer, cardRecords)
+
+    expect(cardScore).toBeGreaterThan(panelScore)
   })
 })

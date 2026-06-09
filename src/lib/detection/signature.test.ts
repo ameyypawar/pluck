@@ -2,8 +2,10 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  childTagMultiset,
   childTagSignature,
   groupSiblingsBySignature,
+  groupSiblingsByTolerantSignature,
   tagSignature
 } from "./signature"
 
@@ -114,5 +116,119 @@ describe("groupSiblingsBySignature", () => {
     expect(groups.size).toBe(2)
     expect(groups.get("A|")).toHaveLength(2)
     expect(groups.get("SPAN|")).toHaveLength(3)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// childTagMultiset
+// ---------------------------------------------------------------------------
+
+describe("childTagMultiset", () => {
+  it("returns a Set of unique child tag names", () => {
+    const doc = new DOMParser().parseFromString(
+      "<div><a href='#'><img /></a><span>text</span><span>more</span></div>",
+      "text/html"
+    )
+    const div = doc.querySelector("div")!
+    const multiset = childTagMultiset(div)
+    expect(multiset.has("A")).toBe(true)
+    expect(multiset.has("SPAN")).toBe(true)
+    expect(multiset.size).toBe(2) // SPAN appears twice but Set de-duplicates
+  })
+
+  it("returns empty set for leaf element", () => {
+    const doc = new DOMParser().parseFromString("<span>text</span>", "text/html")
+    const span = doc.querySelector("span")!
+    expect(childTagMultiset(span).size).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// groupSiblingsByTolerantSignature
+// ---------------------------------------------------------------------------
+
+describe("groupSiblingsByTolerantSignature", () => {
+  it("clusters 5 variable-child cards into one core-keyed group", () => {
+    // Cards differ only in optional children (sw, coupon, shop)
+    const doc = new DOMParser().parseFromString(
+      `<div class="row">
+        <div class="card"><a href="/1"><img src="/i/1.jpg"><span class="t">Product Alpha Brushed Steel</span></a><div class="deal"><span class="badge">30% off</span><span class="price">₹1,299</span></div><span class="sw">+6 colours</span></div>
+        <div class="card"><a href="/2"><img src="/i/2.jpg"><span class="t">Product Beta Titanium Frame</span></a><div class="deal"><span class="badge">30% off</span><span class="price">₹2,499</span></div><span class="coupon">Save 10%</span></div>
+        <div class="card"><a href="/3"><img src="/i/3.jpg"><span class="t">Product Gamma Slim Edition</span></a><div class="deal"><span class="badge">30% off</span><span class="price">₹3,799</span></div></div>
+        <div class="card"><a href="/4"><img src="/i/4.jpg"><span class="t">Product Delta Heavy Duty</span></a><div class="deal"><span class="badge">30% off</span><span class="price">₹899</span></div><span class="shop">Shop deals</span></div>
+        <div class="card"><a href="/5"><img src="/i/5.jpg"><span class="t">Product Epsilon Wireless</span></a><div class="deal"><span class="badge">30% off</span><span class="price">₹4,199</span></div><span class="sw">+3 colours</span></div>
+      </div>`,
+      "text/html"
+    )
+    const row = doc.querySelector(".row")!
+    const groups = groupSiblingsByTolerantSignature(row, { jaccardThreshold: 0.6 })
+
+    // All 5 cards should cluster into one group
+    expect(groups.size).toBe(1)
+    const [sig, members] = Array.from(groups.entries())[0]
+    expect(members).toHaveLength(5)
+    // Core signature: DIV + core intersection of {A,DIV,...optional}
+    // All cards have A and DIV as children, so core includes A and DIV
+    expect(sig).toMatch(/^DIV\|/)
+    expect(sig).toContain("A")
+  })
+
+  it("does NOT merge a DIV|BUTTON chip into a DIV|A,IMG,SPAN card cluster", () => {
+    // Chip and card have Jaccard < 0.6 over their child-tag sets
+    const doc = new DOMParser().parseFromString(
+      `<div class="mixed">
+        <div class="chip"><button>Browse more</button></div>
+        <div class="chip"><button>Trending</button></div>
+        <div class="chip"><button>Mobiles</button></div>
+        <div class="card"><a href="/p/1"><img src="/i/1.jpg"><span>Card Title One Long Name</span></a><span>₹999</span></div>
+        <div class="card"><a href="/p/2"><img src="/i/2.jpg"><span>Card Title Two Long Name</span></a><span>₹1,499</span></div>
+        <div class="card"><a href="/p/3"><img src="/i/3.jpg"><span>Card Title Three Long Name</span></a><span>₹2,499</span></div>
+      </div>`,
+      "text/html"
+    )
+    const container = doc.querySelector(".mixed")!
+    const groups = groupSiblingsByTolerantSignature(container, { jaccardThreshold: 0.6 })
+
+    // Should produce two separate clusters: chip cluster and card cluster
+    expect(groups.size).toBe(2)
+    const allMembers = Array.from(groups.values()).flat()
+    // Each cluster stays separate — chips don't join cards
+    for (const [, members] of groups) {
+      if (members[0].querySelector("button")) {
+        // Chip cluster: all members have button children
+        members.forEach((m) => expect(m.querySelector("button")).not.toBeNull())
+      } else {
+        // Card cluster: all members have img children
+        members.forEach((m) => expect(m.querySelector("img")).not.toBeNull())
+      }
+    }
+    expect(allMembers).toHaveLength(6)
+  })
+
+  it("returns empty map when no group has >= 2 members", () => {
+    const doc = new DOMParser().parseFromString(
+      "<div><p>One</p><h2>Two</h2><span>Three</span></div>",
+      "text/html"
+    )
+    const div = doc.querySelector("div")!
+    const groups = groupSiblingsByTolerantSignature(div)
+    expect(groups.size).toBe(0)
+  })
+
+  it("excludes singletons — a lone child of unique structure forms no cluster", () => {
+    const doc = new DOMParser().parseFromString(
+      `<ul>
+        <li><img /><span>Item 1</span></li>
+        <li><img /><span>Item 2</span></li>
+        <li><img /><span>Item 3</span></li>
+        <header><h1>Title</h1></header>
+      </ul>`,
+      "text/html"
+    )
+    const ul = doc.querySelector("ul")!
+    const groups = groupSiblingsByTolerantSignature(ul)
+    // LI items cluster; HEADER is a singleton — not included
+    const allMembers = Array.from(groups.values()).flat()
+    expect(allMembers.every((m) => m.tagName === "LI")).toBe(true)
   })
 })

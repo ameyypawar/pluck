@@ -426,3 +426,65 @@ describe("label enrichment — tablist-vs-content fixture", () => {
     expect(summary.contentSample).toMatch(/Aurora|Lumen|Vertex|Nimbus|Cobalt|Solace/)
   })
 })
+
+// ---------------------------------------------------------------------------
+// DETECTION-ROBUSTNESS: row-chunked-grid fixture
+// Tests that cross-row-wrapper merging collapses two .row wrappers into 10 cards
+// ---------------------------------------------------------------------------
+
+describe("detectRecords — row-chunked-grid fixture", () => {
+  it("detects all 10 product cards across both row-wrappers", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    expect(result.chosen).not.toBeNull()
+    expect(result.chosen!.records.length).toBe(10)
+  })
+
+  it("chosen signature starts with DIV|A (card core), not the inner deal-panel", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    expect(result.chosen!.signature).toMatch(/^DIV\|A/)
+  })
+
+  it("every chosen record has a link (<a> descendant)", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    const allHaveLink = result.chosen!.records.every(
+      (r) => r.querySelector("a") !== null
+    )
+    expect(allHaveLink).toBe(true)
+  })
+
+  it("chosen container is the .deals-grid (not a .row wrapper)", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    expect(result.chosen!.container.className).toBe("deals-grid")
+  })
+
+  it("buildTable(chosen.records) columns include title and image", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    const table = buildTable(result.chosen!.records)
+    const keys = table.columns.map((c) => c.key)
+    expect(keys).toContain("title")
+    expect(keys).toContain("image")
+  })
+
+  it("first record title does NOT match /Mega Deal Days/ (card title, not badge)", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    const table = buildTable(result.chosen!.records)
+    expect(table.rows[0]?.["title"] ?? "").not.toMatch(/Mega Deal Days/)
+  })
+
+  it("inner deal-panel candidate is absent or scores lower than the outer card cluster", () => {
+    const doc = loadFixture("row-chunked-grid")
+    const result = detectRecords(doc.body)
+    const chosen = result.chosen!
+    // The .deal divs would form an inner-panel candidate; it should be suppressed or ranked lower
+    const dealPanel = result.candidates.find(
+      (c) => c.container.className === "deal" || c.signature.startsWith("DIV|SPAN")
+    )
+    expect(dealPanel === undefined || dealPanel.score < chosen.score).toBe(true)
+  })
+})

@@ -57,3 +57,127 @@ export function groupSiblingsBySignature(
 
   return groups
 }
+
+// ---------------------------------------------------------------------------
+// Tolerant sibling grouping (Lever A)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns a Set of the direct children's tag names (de-duplicated).
+ * Used for Jaccard similarity over tag presence, not exact ordered sequence.
+ *
+ * Example: `<div><a><img><span><span></div>` → Set{"A","IMG","SPAN"}
+ */
+export function childTagMultiset(el: Element): Set<string> {
+  const tags = new Set<string>()
+  for (const child of Array.from(el.children)) {
+    tags.add(child.tagName)
+  }
+  return tags
+}
+
+/**
+ * Jaccard similarity over two tag-name Sets: |intersection| / |union|.
+ */
+function jaccardSets(a: Set<string>, b: Set<string>): number {
+  let intersection = 0
+  for (const tag of a) {
+    if (b.has(tag)) intersection++
+  }
+  const union = new Set([...a, ...b]).size
+  if (union === 0) return 1 // two empty sets are identical
+  return intersection / union
+}
+
+/**
+ * Returns the intersection of all tag-name Sets in `sets`.
+ */
+function intersectAllSets(sets: Set<string>[]): Set<string> {
+  if (sets.length === 0) return new Set()
+  const result = new Set(sets[0])
+  for (let i = 1; i < sets.length; i++) {
+    for (const tag of Array.from(result)) {
+      if (!sets[i].has(tag)) {
+        result.delete(tag)
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Groups the direct children of `parent` using Jaccard set-similarity on
+ * child-tag SETS rather than exact ordered sequences.
+ *
+ * Algorithm:
+ *   1. Compute child-tag SET for each direct child.
+ *   2. Greedily cluster: seed with first ungrouped child.
+ *      Add subsequent children when:
+ *        - same own `tagName` as the seed, AND
+ *        - Jaccard(seed.tagSet, child.tagSet) ≥ jaccardThreshold
+ *   3. Cluster key (signature) = `tagName|sorted(core-tag-intersection)` where
+ *      core = tags present in ALL cluster members.
+ *   4. Drop clusters with fewer than 2 members.
+ *
+ * This tolerates optional children (colour-swatch span, coupon span, etc.)
+ * that differ across otherwise-identical siblings, while still rejecting
+ * structurally different elements (e.g. DIV|BUTTON chips vs DIV|A,IMG cards).
+ *
+ * @param parent - Element whose direct children are grouped.
+ * @param opts.jaccardThreshold - Minimum Jaccard similarity (default 0.6).
+ */
+export function groupSiblingsByTolerantSignature(
+  parent: Element,
+  opts: { jaccardThreshold?: number } = {}
+): Map<string, Element[]> {
+  const threshold = opts.jaccardThreshold ?? 0.6
+  const children = Array.from(parent.children)
+
+  // Pre-compute per-child tag sets
+  const tagSets: Set<string>[] = children.map(childTagMultiset)
+
+  const assigned = new Array<boolean>(children.length).fill(false)
+  // clusters: array of [members, their tag sets]
+  const clusters: Array<{ members: Element[]; tagSets: Set<string>[] }> = []
+
+  for (let i = 0; i < children.length; i++) {
+    if (assigned[i]) continue
+
+    // Seed a new cluster with child i
+    const seedTag = children[i].tagName
+    const seedSet = tagSets[i]
+    const cluster: { members: Element[]; tagSets: Set<string>[] } = {
+      members: [children[i]],
+      tagSets: [seedSet]
+    }
+    assigned[i] = true
+
+    for (let j = i + 1; j < children.length; j++) {
+      if (assigned[j]) continue
+      if (children[j].tagName !== seedTag) continue
+      if (jaccardSets(seedSet, tagSets[j]) >= threshold) {
+        cluster.members.push(children[j])
+        cluster.tagSets.push(tagSets[j])
+        assigned[j] = true
+      }
+    }
+
+    clusters.push(cluster)
+  }
+
+  const result = new Map<string, Element[]>()
+
+  for (const cluster of clusters) {
+    if (cluster.members.length < 2) continue
+
+    // Core signature = tagName + "|" + sorted intersection of all child-tag sets
+    const seedTag = cluster.members[0].tagName
+    const core = intersectAllSets(cluster.tagSets)
+    const coreSorted = Array.from(core).sort().join(",")
+    const sig = `${seedTag}|${coreSorted}`
+
+    result.set(sig, cluster.members)
+  }
+
+  return result
+}

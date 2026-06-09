@@ -82,10 +82,11 @@ export function fieldRichness(records: Element[]): number {
   for (const record of records) {
     let score = 0
 
-    // 1. Image
+    // 1. Image — <img> element, inline background-image style, or computed background-image
     if (
       record.querySelector("img") !== null ||
-      /background-image\s*:/i.test(record.getAttribute("style") ?? "")
+      hasBackgroundImage(record) ||
+      Array.from(record.querySelectorAll("*")).some(hasBackgroundImage)
     ) {
       score++
     }
@@ -199,6 +200,77 @@ const TAB_TOKEN_RE = /(^|[-_ ])(tab)([-_ ]|$)/i
 
 /** Carousel token (soft demotion — handled separately by maybeCarouselDemotion). */
 const CAROUSEL_TOKEN_RE = /(^|[-_ ])(carousel|toolbar)([-_ ]|$)/i
+
+// ---------------------------------------------------------------------------
+// Data-bearing reward (image / link presence)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true when `el` carries a background-image — either via an inline
+ * `style` attribute or via getComputedStyle (feature-detected, try/catch,
+ * null-guarded — safe in happy-dom).
+ *
+ * Both code paths mirror the inline check already used in fieldRichness
+ * (~line 88) and maybeCarouselDemotion (~line 364).
+ */
+export function hasBackgroundImage(el: Element): boolean {
+  // Inline style check — always available, no layout required
+  if (/background-image\s*:/i.test(el.getAttribute("style") ?? "")) {
+    return true
+  }
+
+  // Computed style check — feature-detected, guarded
+  if (typeof getComputedStyle === "function") {
+    try {
+      const style = getComputedStyle(el)
+      if (style != null) {
+        const bg = style.backgroundImage
+        if (bg != null && bg !== "" && bg !== "none") {
+          return true
+        }
+      }
+    } catch {
+      // Environment doesn't support getComputedStyle on this element — skip
+    }
+  }
+
+  return false
+}
+
+/**
+ * Returns a multiplicative data-bearing reward factor in [DATA_BEARING_MIN, 1].
+ *
+ * A record is "data-bearing" when it contains at least one of:
+ *   - an <img> element (descendant)
+ *   - a background-image (inline style or computed)
+ *   - an <a> or [href] element (descendant querySelector — catches nested links)
+ *
+ * factor = DATA_BEARING_MIN + (1 - DATA_BEARING_MIN) × (bearing / total)
+ *
+ * Bounded to [DATA_BEARING_MIN, 1] — always positive, never zeroes out a candidate.
+ * Pure text lists (no images/links) score the minimum; fully data-rich grids score 1.
+ */
+export function dataBearingReward(records: Element[]): number {
+  if (records.length === 0) return 1
+
+  const { DATA_BEARING_MIN } = SCORE_SIGNALS
+  let bearingCount = 0
+
+  for (const record of records) {
+    const hasImg = record.querySelector("img") !== null
+    const hasBgImg = hasBackgroundImage(record) ||
+      Array.from(record.querySelectorAll("*")).some(hasBackgroundImage)
+    // Use descendant querySelector for links — directory rows nest links in <h3>/<h2>
+    const hasLink = record.querySelector("a, [href]") !== null
+
+    if (hasImg || hasBgImg || hasLink) {
+      bearingCount++
+    }
+  }
+
+  const fraction = bearingCount / records.length
+  return DATA_BEARING_MIN + (1 - DATA_BEARING_MIN) * fraction
+}
 
 /**
  * Returns a nav demotion factor for `container` and up to 3 ancestors.
@@ -399,6 +471,7 @@ export function maybeCarouselDemotion(container: Element): number {
  *   × navDemotion
  *   × shortLabelFactor
  *   × carouselDemotion
+ *   × dataBearingReward   ← POSITIVE reward; pure-text lists retain DATA_BEARING_MIN
  *   / SCORE_NORM   (normalise to ~0..1)
  *
  * Hard nav collapse: if navDemotionFactor returns 0 (literal NAV/HEADER/FOOTER
@@ -408,6 +481,9 @@ export function maybeCarouselDemotion(container: Element): number {
  * Carousel safety: the carousel class token causes hasCarouselToken=true but
  * factor=1 from navDemotionFactor (it is only a soft signal handled by
  * maybeCarouselDemotion). Rich product carousels (richness^2 ≈ 1) override it.
+ *
+ * Data-bearing reward: product grids where every record has an image/link
+ * get factor=1; inner deal-panels with no images/links drop to DATA_BEARING_MIN.
  */
 export function compositeScore(container: Element, records: Element[]): number {
   if (records.length === 0) return 0
@@ -420,6 +496,7 @@ export function compositeScore(container: Element, records: Element[]): number {
   const sim = structuralSimilarity(records)
   const descLog = avgDescendantLogSize(records)
   const carouselDemotion = maybeCarouselDemotion(container)
+  const bearingReward = dataBearingReward(records)
   const { RICHNESS_EXP, SCORE_NORM } = SCORE_SIGNALS
 
   const raw =
@@ -430,7 +507,8 @@ export function compositeScore(container: Element, records: Element[]): number {
     descLog *
     navFactor *
     shortFactor *
-    carouselDemotion
+    carouselDemotion *
+    bearingReward
 
   return raw / SCORE_NORM
 }
