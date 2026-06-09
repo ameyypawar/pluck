@@ -22,11 +22,15 @@ const CHROME_SELECTORS = [
 ]
 
 /**
- * Token set for ad detection.
- * Matched against individual tokens split from class/id values on [-_ ] boundaries.
- * This avoids false positives on substrings (e.g. "read-feed", "thread-list").
+ * Whole-token ad class names (matched against a single whitespace-delimited
+ * class token verbatim, lower-cased).
+ *
+ * These are EXACT single-token identifiers — hyphenated compound classes are
+ * handled by AD_COMPOUND_PATTERNS below so that sub-token bleed-through onto
+ * legitimate product classes (e.g. "promo-price", "sponsored-products") is
+ * avoided.
  */
-const AD_TOKENS = new Set<string>([
+const AD_WHOLE_TOKENS = new Set<string>([
   "ad",
   "ads",
   "adsbygoogle",
@@ -35,46 +39,89 @@ const AD_TOKENS = new Set<string>([
   "promotion"
 ])
 
-/** Matches "advert" or "advertisement" exactly. */
+/**
+ * Known compound ad-slot class/id tokens (exact, lower-cased).
+ *
+ * These are widely-used, generic ad-platform class patterns — not
+ * vendor-specific product markup. They match only the exact compound token,
+ * so "sponsored-card" matches but "sponsored-products" does not.
+ */
+const AD_COMPOUND_PATTERNS = new Set<string>([
+  "ad-slot",
+  "ad-unit",
+  "ad-banner",
+  "ad-block",
+  "ad-container",
+  "ad-wrapper",
+  "ad-content",
+  "ad-box",
+  "advert-block",
+  "advert-inner",
+  "advert-banner",
+  "advert-container",
+  "advert-wrapper",
+  "sponsored-card",
+  "sponsored-slot",
+  "sponsored-unit",
+  "sponsored-banner",
+  "sponsored-block",
+  "sponsored-content",
+  "sponsored-container",
+  "promo-block",
+  "promo-banner",
+  "promo-slot",
+  "promo-unit",
+  "promo-card",
+  "promo-container",
+  "promo-panel"
+])
+
+/** Matches "advert" or "advertisement" exactly (as a whole class token or id sub-token). */
 const ADVERT_RE = /^advert(isement)?$/
 
 /**
  * Returns true when `el` looks like an ad element, based on token inspection
  * of its `class` and `id` attributes.
  *
- * Algorithm:
+ * Algorithm for class tokens:
  *   1. Split `class` attribute on whitespace into class tokens.
- *   2. For each class token, further split on `/[-_]/` into sub-tokens.
- *   3. Split `id` attribute on `/[-_]/` into id tokens.
- *   4. Match when ANY token/sub-token is an exact member of AD_TOKENS,
- *      OR matches ADVERT_RE (advert / advertisement).
+ *   2. Match when the whole class token (lowercased) is in AD_WHOLE_TOKENS,
+ *      matches ADVERT_RE, OR is in AD_COMPOUND_PATTERNS.
+ *   This avoids sub-token bleed-through onto legitimate product classes such
+ *   as "promo-price", "sponsored-products", "product-ad-badge", "lead-ad-card".
+ *
+ * Algorithm for id tokens:
+ *   1. Split `id` attribute on `/[-_]/` into sub-tokens (ids are more likely
+ *      to use `ad` as a genuine prefix/suffix in a short utility token).
+ *   2. Match when ANY sub-token is in AD_WHOLE_TOKENS or matches ADVERT_RE.
  *
  * Must match: adsbygoogle / ad-slot / advert-block / sponsored-card / promo / id=ad-top
- * Must NOT match: lead-block / download-grid / breadcrumbs / thread-list /
+ * Must NOT match: promo-price / sponsored-products / product-ad-badge / lead-ad-card /
+ *                 lead-block / download-grid / breadcrumbs / thread-list /
  *                 read-feed / header / upload-panel
  */
 export function isAdElement(el: Element): boolean {
   const cls = el.getAttribute("class") ?? ""
   const id = el.getAttribute("id") ?? ""
 
-  // Tokenise class: split on whitespace, then split each token on [-_]
+  // Tokenise class: split on whitespace only.
+  // Match whole class token against AD_WHOLE_TOKENS, ADVERT_RE, or AD_COMPOUND_PATTERNS.
+  // Do NOT sub-split on [-_]: that causes false positives on "promo-price" etc.
   const classTokens = cls.split(/\s+/).filter(Boolean)
   for (const token of classTokens) {
-    const subTokens = token.split(/[-_]/)
-    for (const sub of subTokens) {
-      const lower = sub.toLowerCase()
-      if (AD_TOKENS.has(lower) || ADVERT_RE.test(lower)) {
-        return true
-      }
+    const lower = token.toLowerCase()
+    if (AD_WHOLE_TOKENS.has(lower) || ADVERT_RE.test(lower) || AD_COMPOUND_PATTERNS.has(lower)) {
+      return true
     }
   }
 
-  // Tokenise id on [-_]
+  // Tokenise id on [-_] — ids are short utility strings where sub-tokens like
+  // "ad" reliably indicate ad placement (e.g. id="ad-top", id="adsbygoogle").
   if (id) {
     const idTokens = id.split(/[-_]/)
     for (const token of idTokens) {
       const lower = token.toLowerCase()
-      if (AD_TOKENS.has(lower) || ADVERT_RE.test(lower)) {
+      if (AD_WHOLE_TOKENS.has(lower) || ADVERT_RE.test(lower)) {
         return true
       }
     }
