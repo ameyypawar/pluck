@@ -21,15 +21,67 @@ const CHROME_SELECTORS = [
   "[aria-hidden=true]"
 ]
 
-/** CSS selectors that identify common ad containers to skip. */
-const AD_SELECTORS = [
-  "[id*=ad]",
-  "[class*=ad-]",
-  "[class*=advert]",
-  "ins.adsbygoogle"
-]
+/**
+ * Token set for ad detection.
+ * Matched against individual tokens split from class/id values on [-_ ] boundaries.
+ * This avoids false positives on substrings (e.g. "read-feed", "thread-list").
+ */
+const AD_TOKENS = new Set<string>([
+  "ad",
+  "ads",
+  "adsbygoogle",
+  "sponsored",
+  "promo",
+  "promotion"
+])
 
-const ALL_SKIP_SELECTORS = [...CHROME_SELECTORS, ...AD_SELECTORS]
+/** Matches "advert" or "advertisement" exactly. */
+const ADVERT_RE = /^advert(isement)?$/
+
+/**
+ * Returns true when `el` looks like an ad element, based on token inspection
+ * of its `class` and `id` attributes.
+ *
+ * Algorithm:
+ *   1. Split `class` attribute on whitespace into class tokens.
+ *   2. For each class token, further split on `/[-_]/` into sub-tokens.
+ *   3. Split `id` attribute on `/[-_]/` into id tokens.
+ *   4. Match when ANY token/sub-token is an exact member of AD_TOKENS,
+ *      OR matches ADVERT_RE (advert / advertisement).
+ *
+ * Must match: adsbygoogle / ad-slot / advert-block / sponsored-card / promo / id=ad-top
+ * Must NOT match: lead-block / download-grid / breadcrumbs / thread-list /
+ *                 read-feed / header / upload-panel
+ */
+export function isAdElement(el: Element): boolean {
+  const cls = el.getAttribute("class") ?? ""
+  const id = el.getAttribute("id") ?? ""
+
+  // Tokenise class: split on whitespace, then split each token on [-_]
+  const classTokens = cls.split(/\s+/).filter(Boolean)
+  for (const token of classTokens) {
+    const subTokens = token.split(/[-_]/)
+    for (const sub of subTokens) {
+      const lower = sub.toLowerCase()
+      if (AD_TOKENS.has(lower) || ADVERT_RE.test(lower)) {
+        return true
+      }
+    }
+  }
+
+  // Tokenise id on [-_]
+  if (id) {
+    const idTokens = id.split(/[-_]/)
+    for (const token of idTokens) {
+      const lower = token.toLowerCase()
+      if (AD_TOKENS.has(lower) || ADVERT_RE.test(lower)) {
+        return true
+      }
+    }
+  }
+
+  return false
+}
 
 /**
  * Returns a Set of elements within `root` that the detection pipeline should
@@ -46,7 +98,8 @@ const ALL_SKIP_SELECTORS = [...CHROME_SELECTORS, ...AD_SELECTORS]
 export function prefilter(root: Element): Set<Element> {
   const skipSet = new Set<Element>()
 
-  for (const selector of ALL_SKIP_SELECTORS) {
+  // Pass 1: structural chrome + literal adsbygoogle selector
+  for (const selector of [...CHROME_SELECTORS, "ins.adsbygoogle"]) {
     let matches: NodeListOf<Element>
     try {
       matches = root.querySelectorAll(selector)
@@ -57,6 +110,18 @@ export function prefilter(root: Element): Set<Element> {
     for (const el of Array.from(matches)) {
       skipSet.add(el)
     }
+  }
+
+  // Pass 2: token-based ad detection over all elements
+  try {
+    const all = root.querySelectorAll("*")
+    for (const el of Array.from(all)) {
+      if (!skipSet.has(el) && isAdElement(el)) {
+        skipSet.add(el)
+      }
+    }
+  } catch {
+    // Environment doesn't support querySelectorAll("*") — skip pass
   }
 
   return skipSet
