@@ -40,6 +40,13 @@ export const DETECTION_CONFIG = {
  *                      8-12 chars; product titles 60-120 chars).
  * SCORE_NORM         — divisor to keep the composite score in a sane 0..1 band.
  *                      Calibrated so a rich 10-card product grid ≈ 0.8–0.9.
+ * RICH_LD_THRESHOLD  — fieldRichness threshold above which link-density no
+ *                      longer penalises the candidate. Modern product cards wrap
+ *                      their entire content (image + title + price) in a single
+ *                      card-spanning <a>, making avgLinkDensity → 1.0 and
+ *                      collapsing (1 - ld) → 0 even for rich cards. Nav/chip
+ *                      bars are data-POOR (richness < 0.4) so they continue to
+ *                      receive the full link-density penalty.
  */
 export const SCORE_SIGNALS = {
   NAV_HARD_FACTOR: 0.02,
@@ -55,7 +62,17 @@ export const SCORE_SIGNALS = {
    * keeps 60% of its score; a fully image+link-bearing grid keeps 100%.
    * POSITIVE — never zeroes out a candidate.
    */
-  DATA_BEARING_MIN: 0.6
+  DATA_BEARING_MIN: 0.6,
+  /**
+   * fieldRichness threshold above which link-density does NOT penalise a
+   * candidate. Rich product cards (≥0.6: image + price + title) must not
+   * be zeroed out by the link-density factor even when the whole card is
+   * wrapped in a single card-spanning anchor.
+   *
+   * Nav/chip bars score ≤ 0.4 on fieldRichness (no image, no price, no long
+   * text) so they still receive the full (1 - avgLinkDensity) penalty.
+   */
+  RICH_LD_THRESHOLD: 0.6
 } as const
 
 export const HARVEST_CONFIG = {

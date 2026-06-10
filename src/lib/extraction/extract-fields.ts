@@ -317,10 +317,21 @@ export function extractRow(record: Element): ExtractedRow {
   if (price) row["price"] = price
   if (listPrice) row["list_price"] = listPrice
 
-  // Title: prefer the anchor-reconstructed full title, else pick from text leaves.
+  // Title: prefer the anchor-reconstructed full title, else pick from text leaves,
+  // else fall back to img.alt when the anchor/leaf title is absent or much shorter.
   // BUG1 FIX: use || (not ??) so an empty string falls through to the leaf title.
   const titleLeafText = pickTitle(textLeaves)
-  const bestTitle = titleFromAnchor || titleLeafText
+  const titleFromVisible = titleFromAnchor || titleLeafText
+  // Img alt fallback: when visible text yields no title or a very short one, and
+  // an image has a longer descriptive alt text, prefer the alt. This covers product
+  // cards that wrap all visible content in a card-spanning anchor where the product
+  // name is in an offscreen/visually-hidden span (filtered from visible leaves) but
+  // IS present in the img alt attribute — a standard accessibility pattern.
+  const titleFromAlt = extractTitleFromImageAlt(record)
+  const bestTitle =
+    titleFromAlt.length > titleFromVisible.length
+      ? titleFromAlt
+      : titleFromVisible
   if (bestTitle) row["title"] = bestTitle
 
   // --- Generic base: emit remaining text leaves under structural keys ---
@@ -371,6 +382,45 @@ function extractTitleFromAnchors(anchors: HTMLAnchorElement[]): string {
   if (candidates.length === 0) return ""
 
   // Pick longest (most specific — includes brand + model vs just model)
+  candidates.sort((a, b) => b.length - a.length)
+  return candidates[0]
+}
+
+/**
+ * Extracts the best title candidate from `img.alt` text within the record.
+ *
+ * Some e-commerce cards (product grids, deal pages) place the full product
+ * name in the img alt attribute while the visible text is a deal badge or a
+ * price fragment. When the anchor-extracted title is absent or shorter than
+ * the best image alt, the alt text is a more complete product name.
+ *
+ * Generic signal: longest img alt that is ≥ MIN_IMG_ALT_CHARS, contains at
+ * least one letter/digit word of length ≥ 3, is not a currency price, and is
+ * not a pure percentage (e.g., "100%").
+ *
+ * Returns empty string when no qualifying image alt is found.
+ */
+function extractTitleFromImageAlt(record: Element): string {
+  const MIN_IMG_ALT_CHARS = 15
+  const images = Array.from(record.querySelectorAll("img")) as HTMLImageElement[]
+  const candidates: string[] = []
+
+  for (const img of images) {
+    const alt = img.getAttribute("alt")?.trim() ?? ""
+    if (alt.length < MIN_IMG_ALT_CHARS) continue
+    // Skip pure percentage strings (decorative / indicator images)
+    if (/^\s*\d+\s*%\s*$/.test(alt)) continue
+    // Skip alt text that looks like a currency amount
+    if (/[\p{Sc}]/u.test(alt)) continue
+    // Skip alt text that is a rating phrase
+    if (/out\s+of\s+\d+/i.test(alt)) continue
+    // Must contain at least one word ≥ 3 chars (filters logo abbreviations)
+    if (!/\b\w{3,}\b/.test(alt)) continue
+    candidates.push(alt)
+  }
+
+  if (candidates.length === 0) return ""
+  // Return longest alt text (most informative product description)
   candidates.sort((a, b) => b.length - a.length)
   return candidates[0]
 }

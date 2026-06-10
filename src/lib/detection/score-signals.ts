@@ -465,7 +465,7 @@ export function maybeCarouselDemotion(container: Element): number {
  * Formula:
  *   logCount(n)
  *   × structuralSimilarity
- *   × (1 - avgLinkDensity) [with hard/soft clamp]
+ *   × linkDensityFactor   [richness-gated: see below]
  *   × fieldRichness^RICHNESS_EXP
  *   × avgDescendantLogSize
  *   × navDemotion
@@ -473,6 +473,16 @@ export function maybeCarouselDemotion(container: Element): number {
  *   × carouselDemotion
  *   × dataBearingReward   ← POSITIVE reward; pure-text lists retain DATA_BEARING_MIN
  *   / SCORE_NORM   (normalise to ~0..1)
+ *
+ * Link-density gate (Fix A — card-spanning anchor):
+ *   Modern product cards wrap their entire content (image + title + price) in
+ *   a single card-spanning <a>, making avgLinkDensity → 1.0 and collapsing
+ *   (1 - ld) → 0 even for rich cards. To prevent this:
+ *   - When fieldRichness ≥ RICH_LD_THRESHOLD (0.6) the factor is set to 1.0
+ *     (no link-density penalty at all).
+ *   - When fieldRichness < RICH_LD_THRESHOLD the normal (1 - ld) applies.
+ *   Nav/chip bars are data-POOR (richness < 0.4) so they still receive the
+ *   full link-density penalty and continue to be demoted.
  *
  * Hard nav collapse: if navDemotionFactor returns 0 (literal NAV/HEADER/FOOTER
  * tag), the score collapses to 0. If it returns NAV_HARD_FACTOR, the score
@@ -497,12 +507,17 @@ export function compositeScore(container: Element, records: Element[]): number {
   const descLog = avgDescendantLogSize(records)
   const carouselDemotion = maybeCarouselDemotion(container)
   const bearingReward = dataBearingReward(records)
-  const { RICHNESS_EXP, SCORE_NORM } = SCORE_SIGNALS
+  const { RICHNESS_EXP, SCORE_NORM, RICH_LD_THRESHOLD } = SCORE_SIGNALS
+
+  // Richness-gated link-density factor: rich product cards (≥ RICH_LD_THRESHOLD)
+  // are not penalised by link density even when a card-spanning anchor makes
+  // avgLinkDensity → 1.0. Nav/chip bars (richness < threshold) still get (1 - ld).
+  const linkDensityFactor = rich >= RICH_LD_THRESHOLD ? 1.0 : (1 - ld)
 
   const raw =
     logCount(n) *
     sim *
-    (1 - ld) *
+    linkDensityFactor *
     Math.pow(rich, RICHNESS_EXP) *
     descLog *
     navFactor *

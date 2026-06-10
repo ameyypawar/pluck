@@ -7,7 +7,7 @@
  * No mutations to the DOM. No network calls. No side effects.
  */
 
-import { DETECTION_CONFIG } from "~src/constants/config"
+import { DETECTION_CONFIG, HARVEST_CONFIG } from "~src/constants/config"
 
 import { isWithinSkipped, prefilter } from "./dom-prefilter"
 import { compositeScore, fieldRichness } from "./score-signals"
@@ -580,6 +580,92 @@ function dedupeByContainerAndSignature(
 }
 
 // ---------------------------------------------------------------------------
+// Marker-based sub-cluster enumeration (Fix C)
+// ---------------------------------------------------------------------------
+
+/**
+ * Additional generic non-positional data-* attributes (beyond STABLE_ID_ATTRS)
+ * that can identify list item type in mixed sibling groups — e.g.
+ * data-component-type distinguishes search-result items from ad/banner items
+ * in a mixed container. Not used for record identity (fingerprinting) — only
+ * for sub-cluster enumeration.
+ */
+const EXTRA_SUBCLUSTER_ATTRS = ["data-component-type"] as const
+
+/**
+ * Groups the direct children of `parent` into sub-clusters based on shared
+ * stable structural markers — non-positional data-* attributes or ARIA roles
+ * that appear on a consistent sub-group of siblings.
+ *
+ * This handles the case where a container has N mixed direct children (some
+ * genuine list items, some banners/ads/widgets) with a trivial/generic
+ * signature (e.g. DIV|DIV), and the genuine items all share a stable marker
+ * attribute while the non-items do not.
+ *
+ * Attributes checked:
+ *   1. STABLE_ID_ATTRS from HARVEST_CONFIG — generic product/item identifiers
+ *      (data-id, data-sku, data-product-id, data-uuid, data-itemid, …).
+ *   2. EXTRA_SUBCLUSTER_ATTRS — additional type-discriminating attributes
+ *      (data-component-type).
+ *   3. role=listitem combined with any stable identity attribute — identifies
+ *      search result rows interleaved with banners in a mixed container.
+ *
+ * Only sub-clusters where ≥ minRecords siblings share the marker AND the
+ * sub-cluster is strictly smaller than the full sibling set are returned.
+ * When ALL siblings share a marker, the normal signature grouping already
+ * handles them and no sub-cluster is needed.
+ *
+ * Returns a Map keyed by a marker-derived signature string.
+ */
+export function groupSiblingsByMarker(
+  parent: Element,
+  minRecords: number
+): Map<string, Element[]> {
+  const children = Array.from(parent.children)
+  if (children.length < minRecords) return new Map()
+
+  const result = new Map<string, Element[]>()
+
+  // All identity + type-discriminating attributes to check
+  const allMarkerAttrs: string[] = [
+    ...HARVEST_CONFIG.STABLE_ID_ATTRS,
+    ...EXTRA_SUBCLUSTER_ATTRS
+  ]
+
+  // Strategy 1: sub-cluster by non-positional data-* attribute PRESENCE
+  for (const attr of allMarkerAttrs) {
+    const withAttr = children.filter((el) => {
+      const val = el.getAttribute(attr)
+      return val !== null && val.trim() !== ""
+    })
+    if (withAttr.length >= minRecords && withAttr.length < children.length) {
+      const sig = `[${attr}]`
+      if (!result.has(sig) || result.get(sig)!.length < withAttr.length) {
+        result.set(sig, withAttr)
+      }
+    }
+  }
+
+  // Strategy 2: sub-cluster by role=listitem combined with a non-empty
+  // identity data-* attribute — identifies search result rows in mixed containers.
+  const listitems = children.filter((el) => {
+    if (el.getAttribute("role") !== "listitem") return false
+    return HARVEST_CONFIG.STABLE_ID_ATTRS.some((attr) => {
+      const val = el.getAttribute(attr)
+      return val !== null && val.trim() !== ""
+    })
+  })
+  if (listitems.length >= minRecords && listitems.length < children.length) {
+    const sig = "[role=listitem+data-id]"
+    if (!result.has(sig) || result.get(sig)!.length < listitems.length) {
+      result.set(sig, listitems)
+    }
+  }
+
+  return result
+}
+
+// ---------------------------------------------------------------------------
 // Anchor-level suppression
 // ---------------------------------------------------------------------------
 
@@ -701,6 +787,31 @@ function collectCandidates(
       if (anyMemberSkipped) continue
 
       candidates.push(makeCandidate(el, members, sig))
+    }
+
+    // Fix C: marker-based sub-cluster enumeration.
+    // When a sibling group has a trivial/generic signature (e.g. DIV|DIV) that
+    // includes both genuine list items and interleaved banners/widgets, enumerate
+    // the sub-cluster of siblings that share a stable structural marker (non-
+    // positional data-* attribute or role=listitem+id). The scorer already favours
+    // the more homogeneous sub-cluster; this step ensures it IS a candidate.
+    //
+    // Signature: use the structural tag-signature of the first member COMBINED
+    // WITH the marker key to produce a unique candidate signature that avoids
+    // being collapsed by dedupeByContainerAndSignature into the larger blob
+    // (which shares the same container and the same base tag-signature).
+    if (!skipSet.has(el)) {
+      const markerGroups = groupSiblingsByMarker(el, minRecords)
+      for (const [markerKey, markerMembers] of markerGroups) {
+        if (markerMembers.some((m) => isWithinSkipped(m, skipSet, root))) continue
+        const baseSig = markerMembers[0]
+          ? `${markerMembers[0].tagName}|${Array.from(childTagMultiset(markerMembers[0])).sort().join(",")}`
+          : markerKey
+        // Append marker key to ensure this candidate is not deduped into the
+        // full-sibling candidate that shares the same container and base signature.
+        const markerSig = `${baseSig}${markerKey}`
+        candidates.push(makeCandidate(el, markerMembers, markerSig))
+      }
     }
 
     // Continue walking into children
