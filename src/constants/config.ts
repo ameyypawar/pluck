@@ -65,14 +65,27 @@ export const SCORE_SIGNALS = {
   DATA_BEARING_MIN: 0.6,
   /**
    * fieldRichness threshold above which link-density does NOT penalise a
-   * candidate. Rich product cards (≥0.6: image + price + title) must not
-   * be zeroed out by the link-density factor even when the whole card is
-   * wrapped in a single card-spanning anchor.
+   * candidate. Text-list records (news headlines, job titles) with richness ≥
+   * 0.4 must not be dominated by a link-density penalty just because their
+   * primary content IS a title link.
    *
-   * Nav/chip bars score ≤ 0.4 on fieldRichness (no image, no price, no long
-   * text) so they still receive the full (1 - avgLinkDensity) penalty.
+   * Nav/chip bars score ≤ 0.2 on fieldRichness (no image, no price, no long
+   * text, single short label) so they still receive the full (1 -
+   * avgLinkDensity) penalty and continue to be demoted.
+   *
+   * Breadcrumb items (class token triggers NAV_SOFT_FACTOR=0.1) are separately
+   * demoted via the nav demotion factor and remain correctly suppressed even
+   * when their richness reaches ~0.2.
+   *
+   * HN story rows (richness ≈ 0.413, title link + domain + rank) clear this
+   * threshold; HN subtext rows (richness ≈ 0.387, metadata only) fall just
+   * below it and retain the link-density penalty, correctly de-prioritising
+   * metadata-only rows in favour of headline-bearing rows.
+   *
+   * Product cards (richness ≥ 0.6) are also protected — the change from 0.6
+   * to 0.4 is strictly more inclusive. They continue to bypass the penalty.
    */
-  RICH_LD_THRESHOLD: 0.6
+  RICH_LD_THRESHOLD: 0.4
 } as const
 
 export const HARVEST_CONFIG = {

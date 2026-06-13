@@ -388,11 +388,23 @@ export function logCount(n: number): number {
 // ---------------------------------------------------------------------------
 
 /**
- * Returns Math.log(avg(descendant element count per record) + 1).
- * Chip records have ~2 descendants; product cards 20-50.
+ * Returns Math.log(min(avg(descendant element count per record), DESC_CAP) + 1).
+ *
+ * Chip records have ~2 descendants; product cards 20-50. Records that wrap
+ * entire page sections (nav wrappers, bigbox containers) can have thousands of
+ * descendants, earning an enormous multiplicative factor that overwhelms count
+ * and richness signals. The cap saturates the reward at DESC_CAP (100)
+ * descendants on average, eliminating the distortion from page-wrapping records
+ * while leaving normal product cards (20-50 descendants) largely unaffected.
+ *
+ * log(100 + 1) ≈ 4.62 vs log(265 + 1) ≈ 5.58 — a ~20% reduction that, combined
+ * with containment suppression, prevents outer chrome rows from outscoring the
+ * genuine repeated unit.
  */
 export function avgDescendantLogSize(records: Element[]): number {
   if (records.length === 0) return 0
+
+  const DESC_CAP = 100
 
   let total = 0
   for (const record of records) {
@@ -400,7 +412,7 @@ export function avgDescendantLogSize(records: Element[]): number {
   }
 
   const avg = total / records.length
-  return Math.log(avg + 1)
+  return Math.log(Math.min(avg, DESC_CAP) + 1)
 }
 
 // ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@
 import { DETECTION_CONFIG, HARVEST_CONFIG } from "~src/constants/config"
 
 import { isWithinSkipped, prefilter } from "./dom-prefilter"
-import { compositeScore, fieldRichness } from "./score-signals"
+import { compositeScore, fieldRichness, hasBackgroundImage } from "./score-signals"
 import {
   childTagMultiset,
   groupSiblingsBySignature,
@@ -666,6 +666,200 @@ export function groupSiblingsByMarker(
 }
 
 // ---------------------------------------------------------------------------
+// Image-presence outlier pruning
+// ---------------------------------------------------------------------------
+
+/**
+ * Fraction of records in a candidate that must have images before the
+ * image-absence check is applied to outliers. At 0.8, the rule only fires
+ * when 80%+ of the candidate has images — meaning image-presence is a
+ * structural characteristic of the group, not incidental.
+ */
+const IMAGE_MAJORITY_THRESHOLD = 0.8
+
+/**
+ * Prunes records from each candidate that lack an image when the vast majority
+ * of the candidate's other records DO have images.
+ *
+ * Motivation: the global cross-parent clustering pass groups elements by
+ * structural signature (child-tag Jaccard similarity), occasionally pulling in
+ * page-chrome elements (footer language selectors, nav rows, etc.) that happen
+ * to have the same tag-child structure as product cards but lack the product
+ * image. This step removes those structural-but-data-poor outliers.
+ *
+ * A record is pruned from its candidate when:
+ *   1. ≥ IMAGE_MAJORITY_THRESHOLD (80%) of the candidate's records have an
+ *      image — either an `<img>` element descendant OR a CSS background-image
+ *      (inline style or computed) — confirming images are a structural feature.
+ *   2. The record itself has NO image (no `<img>` and no background-image).
+ *   3. After pruning, the candidate still has ≥ MIN_RECORDS valid records.
+ *
+ * Image detection uses the same logic as fieldRichness and hasBackgroundImage:
+ * checks for `<img>` elements AND for CSS background-image (inline style or
+ * computed getComputedStyle). This correctly handles product cards that use a
+ * background-image div instead of an `<img>` element (row-chunked-grid pattern).
+ *
+ * Guard: only images are checked (not links) so text-only lists (job boards,
+ * news feeds) are completely unaffected — none of their records have images,
+ * so IMAGE_MAJORITY_THRESHOLD is never reached and no pruning occurs.
+ *
+ * This is a generic rule: it operates on structural data-bearing homogeneity,
+ * not on any vendor-specific class name or attribute.
+ */
+
+/** Returns true when `record` contains any image signal — <img> or background-image. */
+function recordHasImage(record: Element): boolean {
+  // Direct <img> descendant
+  if (record.querySelector("img") !== null) return true
+  // Inline or computed background-image on the record itself
+  if (hasBackgroundImage(record)) return true
+  // background-image on any descendant element
+  return Array.from(record.querySelectorAll("*")).some(hasBackgroundImage)
+}
+
+function pruneOutlierRecords(
+  candidates: RecordCandidate[]
+): RecordCandidate[] {
+  return candidates.map((cand) => {
+    const recs = cand.records
+    if (recs.length < MIN_RECORDS) return cand
+
+    // Count how many records have images (using the same logic as fieldRichness)
+    const withImage = recs.filter(recordHasImage)
+    const imageFraction = withImage.length / recs.length
+
+    // Only apply pruning when images are a structural majority feature
+    if (imageFraction < IMAGE_MAJORITY_THRESHOLD) return cand
+
+    // Filter out records that lack images
+    const pruned = recs.filter(recordHasImage)
+
+    // Guard: pruned set must still meet minimum threshold
+    if (pruned.length < MIN_RECORDS) return cand
+
+    // Rebuild the candidate with pruned records (re-score will happen later)
+    return {
+      ...cand,
+      records: pruned,
+      score: 0 // will be re-scored after pruning
+    }
+  }).map((cand) => {
+    // Re-score candidates whose records changed (score was zeroed above)
+    if (cand.score === 0 && cand.records.length > 0) {
+      return {
+        ...cand,
+        score: scoreCandidate(cand.container, cand.records)
+      }
+    }
+    return cand
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Containment suppression (wrapper-row removal)
+// ---------------------------------------------------------------------------
+
+/**
+ * Minimum ratio Y.count / X.count required to trigger containment suppression.
+ *
+ * Must be > 3 to avoid suppressing legitimate record-level candidates X whose
+ * records each contain 3 sub-tiles (gallery/thumbnail strip pattern — ADVERSARIAL E).
+ * At 4, the gallery case (5 records × 3 tiles = 15; 15/5 = 3) is safe, while
+ * the HN wrapper case (3 outer rows vs 30 story rows; 30/3 = 10) triggers.
+ */
+const CONTAINMENT_WRAPPER_RATIO = 4
+
+/**
+ * Removes candidates that are structural wrappers around a larger, richer
+ * candidate — the "outer chrome rows" problem.
+ *
+ * HN and similar table-based pages produce a small set of large TR|TD rows
+ * that each wrap the entire content section. These "wrapper rows" form a valid
+ * candidate group (e.g. 3 rows: nav-header, bigbox, footer) but are not the
+ * genuine repeated unit. The actual list (e.g. 30 story rows) is nested inside
+ * one of those wrapper rows. Scoring favours the wrapper because its records
+ * average hundreds of descendants (avgDescendantLogSize is large) even though
+ * logCount(3) is small.
+ *
+ * Suppression rule: drop candidate X (the wrapper set) when a candidate Y
+ * (the genuine list) satisfies ALL of:
+ *   1. Y.count >= CONTAINMENT_WRAPPER_RATIO × X.count (Y has many more records)
+ *   2. Every record in Y is a strict descendant of at least one record in X
+ *      (X's records collectively enclose all of Y's records)
+ *   3. Y.count >= MIN_RECORDS (Y is a real candidate, not noise)
+ *   4. At least one of X's records contains ≥ 50% of Y's records — confirming
+ *      that X contains a genuine "bigbox" wrapper, not just incidental ancestry
+ *
+ * The guard in (4) ensures that a set of sibling records that each independently
+ * own a sub-list does NOT trigger suppression (e.g. two independent sections each
+ * containing some items — neither section wraps a majority of the other's items).
+ *
+ * This is a STRUCTURAL fix, independent of richness thresholds. It works on
+ * HN front, HN show, and HN jobs identically (all use the same table structure).
+ */
+function suppressWrapperCandidates(
+  candidates: RecordCandidate[]
+): RecordCandidate[] {
+  const toSuppress = new Set<RecordCandidate>()
+
+  for (const x of candidates) {
+    if (toSuppress.has(x)) continue
+
+    for (const y of candidates) {
+      if (y === x) continue
+      if (toSuppress.has(y)) continue
+
+      // Rule 1: Y must have substantially more records than X
+      if (y.records.length < CONTAINMENT_WRAPPER_RATIO * x.records.length) continue
+
+      // Rule 3: Y must meet minimum record threshold
+      if (y.records.length < MIN_RECORDS) continue
+
+      // Rule 2: every Y-record must be a descendant of some X-record
+      const xSet = x.records
+      const allYDescended = y.records.every((yRec) => {
+        // Walk yRec's ancestors to see if any are in xSet
+        let cur: Element | null = yRec.parentElement
+        while (cur !== null) {
+          for (const xRec of xSet) {
+            if (cur === xRec) return true
+          }
+          cur = cur.parentElement
+        }
+        return false
+      })
+      if (!allYDescended) continue
+
+      // Rule 4: at least one X-record must contain ≥ 50% of Y's records
+      // (confirms there is a genuine "bigbox"-style wrapper in X's record set)
+      const halfY = y.records.length * 0.5
+      const hasBigbox = xSet.some((xRec) => {
+        let count = 0
+        for (const yRec of y.records) {
+          let cur: Element | null = yRec.parentElement
+          while (cur !== null) {
+            if (cur === xRec) {
+              count++
+              break
+            }
+            cur = cur.parentElement
+          }
+          if (count >= halfY) return true
+        }
+        return count >= halfY
+      })
+      if (!hasBigbox) continue
+
+      // All rules satisfied: X is a wrapper around Y — suppress X
+      toSuppress.add(x)
+      break
+    }
+  }
+
+  return candidates.filter((c) => !toSuppress.has(c))
+}
+
+// ---------------------------------------------------------------------------
 // Anchor-level suppression
 // ---------------------------------------------------------------------------
 
@@ -829,6 +1023,20 @@ function collectCandidates(
   // Combine per-parent walk results with global cross-parent results
   const combined = dedupeByContainerAndSignature([...candidates, ...globalCandidates])
 
+  // Image-presence outlier pruning: remove records that lack images when the
+  // vast majority of the candidate's records have images. Handles the case
+  // where the global clustering pull-in a page-chrome element (e.g. a footer
+  // language selector) that shares the same structural signature as product
+  // cards but has no product image. Must run before containment suppression
+  // and rescoring so the cleaner record sets are used downstream.
+  const pruned = pruneOutlierRecords(combined)
+
+  // Containment suppression: drop candidates whose records are structural
+  // wrappers around a larger, richer candidate (the "outer chrome rows" problem).
+  // Must run BEFORE anchor suppression and leaf-descent because it operates on
+  // the full candidate set — its output feeds both subsequent steps.
+  const withoutWrappers = suppressWrapperCandidates(pruned)
+
   // Anchor-level suppression: remove candidates whose records are all bare <A>
   // elements when a richer non-A candidate exists that contains those same <a>
   // tags as descendants. A bare-<a> cluster arises when the global pass groups
@@ -836,7 +1044,7 @@ function collectCandidates(
   // to be preferred over the inner anchor. This prevents link-density mis-scoring
   // (anchor records have 0 self-link-density because querySelectorAll skips self)
   // from accidentally elevating a structurally inferior candidate.
-  const withoutBareAnchors = suppressBareAnchorCandidates(combined)
+  const withoutBareAnchors = suppressBareAnchorCandidates(withoutWrappers)
 
   // Leaf-descent: drop coarser candidates (row-wrappers, col-wrappers) in
   // favor of the finest repeated unit (individual cards)
