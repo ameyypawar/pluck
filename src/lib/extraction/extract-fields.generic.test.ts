@@ -477,3 +477,120 @@ describe("global column-count sanity", () => {
     })
   }
 })
+
+// ---------------------------------------------------------------------------
+// img.alt title guard — marketing alt rejected, real h3 title wins
+//
+// STEP 3: when a record has:
+//   - a real <h3> product title as visible text
+//   - an img.alt containing marketing/promotional copy
+// the title must come from the <h3>, NOT the marketing alt.
+//
+// Also validates the positive case: when img.alt IS a real product name
+// (amazon-deals pattern where the name is only in alt), it is kept.
+// ---------------------------------------------------------------------------
+
+describe("img.alt title guard — marketing alt rejected in favour of h3 title", () => {
+  it("marketing alt ending in '!' is rejected; real h3 title wins", () => {
+    // Record has a real product title in <h3> but img.alt is promotional copy.
+    // The alt ends with '!' — a clear marketing-copy signal.
+    const doc = new DOMParser().parseFromString(
+      `<div class="card">
+        <img src="/banner.jpg" alt="Best deal of the year! Limited time offer save big on all electronics!">
+        <a href="/products/headset-pro-700"><h3>Vertex Headset Pro 700 Wireless Noise-Cancelling</h3></a>
+        <span class="price">$129</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+
+    // Title must be the <h3>, not the marketing alt
+    expect(row["title"], "title should be the h3 product name").toBe(
+      "Vertex Headset Pro 700 Wireless Noise-Cancelling"
+    )
+
+    // Marketing alt must NOT appear anywhere in the row
+    expect(
+      Object.values(row).some((v) => v.includes("Best deal of the year")),
+      "marketing alt text must not appear in any row cell"
+    ).toBe(false)
+  })
+
+  it("marketing alt with 'limited time offer' phrase is rejected; real h3 title wins", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div class="card">
+        <img src="/promo.jpg" alt="Limited time offer on premium home appliances get yours today">
+        <a href="/products/air-purifier-x200"><h3>AirClean Pro X200 HEPA Air Purifier 500 sq ft</h3></a>
+        <span class="price">$249</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+
+    expect(row["title"], "title should be the h3 product name").toBe(
+      "AirClean Pro X200 HEPA Air Purifier 500 sq ft"
+    )
+
+    expect(
+      Object.values(row).some((v) => v.includes("Limited time offer")),
+      "promo phrase alt must not appear in any row cell"
+    ).toBe(false)
+  })
+
+  it("badge-like alt with '% off' pattern is rejected; visible anchor title wins", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div class="card">
+        <a href="/products/smartwatch-z5">
+          <img src="/badge.jpg" alt="40% off limited deal">
+          <span class="product-title">Pulse Z5 Smartwatch AMOLED Display Bluetooth Calling</span>
+        </a>
+        <span class="price">₹1,999</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+
+    // Title must be the anchor text, not the badge alt
+    expect(
+      row["title"],
+      "title should be the product name in anchor span"
+    ).toBe("Pulse Z5 Smartwatch AMOLED Display Bluetooth Calling")
+
+    expect(
+      Object.values(row).some((v) => v.includes("40% off")),
+      "badge alt must not appear in any row cell"
+    ).toBe(false)
+  })
+
+  it("genuine product-name alt survives (amazon-deals pattern: alt is the real product name)", () => {
+    // amazon-deals pattern: the product name is ONLY in img.alt (not in visible text);
+    // the visible anchor text is a deal badge. The alt must NOT be rejected.
+    const doc = new DOMParser().parseFromString(
+      `<div class="card">
+        <a href="/dp/B0CMXYZ123">
+          <img src="/prod.jpg" alt="OnePlus Nord CE6 Lite 8GB+128GB Hyper Black Dimensity 7400 Apex Processor">
+          <span class="badge" aria-hidden="true">15% off</span>
+        </a>
+        <span class="price">₹15,999</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+
+    // The img.alt IS the real product name — it must be selected as title
+    expect(
+      row["title"],
+      "genuine product-name alt should be selected as title"
+    ).toContain("OnePlus Nord CE6 Lite")
+
+    // The badge "15% off" must not be the title
+    expect(
+      row["title"],
+      "badge text must not be the title"
+    ).not.toContain("15% off")
+  })
+})

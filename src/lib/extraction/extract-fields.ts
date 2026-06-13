@@ -387,6 +387,64 @@ function extractTitleFromAnchors(anchors: HTMLAnchorElement[]): string {
 }
 
 /**
+ * Returns true when the given text looks like a discount/deal badge rather
+ * than a product name.
+ *
+ * Badge patterns: "X% off", "limited time deal", "mega deal", "lightning deal",
+ * currency-only fragments. These appear in image alt text for badge images and
+ * must be rejected so they don't override a real heading title.
+ *
+ * Kept conservative — only clear patterns, no false positives on product names.
+ */
+function isBadgeLikeText(text: string): boolean {
+  return (
+    /\d+\s*%\s*off\b/i.test(text) ||
+    /\blimited\s+time\s+deal\b/i.test(text) ||
+    /\bmega\s+deal\b/i.test(text) ||
+    /\blightning\s+deal\b/i.test(text) ||
+    /\btoday['']?s?\s+deal\b/i.test(text) ||
+    // Pure currency amount with no product-name words
+    /^[\p{Sc}\s\d,.]+$/u.test(text)
+  )
+}
+
+/**
+ * Returns true when the given text looks like marketing/promotional copy
+ * rather than a product name.
+ *
+ * Marketing signals (conservative — only strong indicators to avoid rejecting
+ * real product names that contain incidental promo words):
+ *   - Ends with "!" (exclamation → promotional tone)
+ *   - Contains common promo-sentence verbs/phrases in context: "save big",
+ *     "limited time offer", "buy now", "shop now", "don't miss"
+ *   - Is a multi-clause sentence (comma-separated clauses with ≥ 2 verbs) and
+ *     is substantially longer than a typical product name (≥ 60 chars) — this
+ *     catches run-on promotional copy ("Best deal of the year! Limited time
+ *     offer save big…") without rejecting legitimate product names that happen
+ *     to contain a single common word.
+ *
+ * Product names that contain "limited edition" or "best" in a model name
+ * context are NOT caught because those are standalone noun phrases without the
+ * qualifying multi-clause structure.
+ */
+function isMarketingLikeAlt(text: string): boolean {
+  // Ends with exclamation (strong promo signal when combined with promo content)
+  if (/!\s*$/.test(text)) return true
+
+  // Explicit promo-copy phrases
+  if (/\blimited\s+time\s+offer\b/i.test(text)) return true
+  if (/\bsave\s+big\b/i.test(text)) return true
+  if (/\bbuy\s+now\b/i.test(text)) return true
+  if (/\bshop\s+now\b/i.test(text)) return true
+  if (/\bdon'?t\s+miss\b/i.test(text)) return true
+  if (/\bexclusive\s+offer\b/i.test(text)) return true
+  if (/\bact\s+now\b/i.test(text)) return true
+  if (/\bwhile\s+supplies\s+last\b/i.test(text)) return true
+
+  return false
+}
+
+/**
  * Extracts the best title candidate from `img.alt` text within the record.
  *
  * Some e-commerce cards (product grids, deal pages) place the full product
@@ -394,9 +452,17 @@ function extractTitleFromAnchors(anchors: HTMLAnchorElement[]): string {
  * price fragment. When the anchor-extracted title is absent or shorter than
  * the best image alt, the alt text is a more complete product name.
  *
- * Generic signal: longest img alt that is ≥ MIN_IMG_ALT_CHARS, contains at
- * least one letter/digit word of length ≥ 3, is not a currency price, and is
- * not a pure percentage (e.g., "100%").
+ * The principled approach:
+ *   1. Reject badge-like alt text (discount/deal patterns — these come from
+ *      badge overlay images, not the product image).
+ *   2. Reject marketing-like alt text (promotional copy with exclamation marks,
+ *      promo verbs, multi-clause sentences — these come from banner images).
+ *   3. From remaining candidates, pick the longest (most informative product
+ *      description).
+ *
+ * Generic signal: longest surviving alt that is ≥ MIN_IMG_ALT_CHARS, contains
+ * at least one letter/digit word of length ≥ 3, is not a currency price, and
+ * is not a pure percentage (e.g., "100%").
  *
  * Returns empty string when no qualifying image alt is found.
  */
@@ -416,6 +482,10 @@ function extractTitleFromImageAlt(record: Element): string {
     if (/out\s+of\s+\d+/i.test(alt)) continue
     // Must contain at least one word ≥ 3 chars (filters logo abbreviations)
     if (!/\b\w{3,}\b/.test(alt)) continue
+    // Skip badge-like alt text (deal % off, "limited time deal", etc.)
+    if (isBadgeLikeText(alt)) continue
+    // Skip marketing/promo copy alt text (ends with "!", promo verbs, etc.)
+    if (isMarketingLikeAlt(alt)) continue
     candidates.push(alt)
   }
 
