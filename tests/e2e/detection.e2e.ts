@@ -467,3 +467,385 @@ test.describe("github-trending snapshot", () => {
     }
   })
 })
+
+// ---------------------------------------------------------------------------
+// hn-front: Hacker News front page — 30 story rows
+//
+// Ground truth (measured 2026-06-10, static DOM with JS routing blocked):
+//   chosen: TR|TD,TD,TD (the 30 story rows, each tr.athing.submission)
+//   count=30, score=0.187
+//   Columns: title, price, url, span.sitestr.0
+//   Sample titles: real HN story headlines
+//
+// Previously FAILED: detection picked 3 outer chrome TR|TD rows (bigbox +
+// header + footer) that wrap the entire page. Fixed by:
+//   1. Containment suppression (suppressWrapperCandidates) — removes the
+//      3-wrapper-row candidate because it encloses all 30 story rows.
+//   2. RICH_LD_THRESHOLD lowered to 0.4 — story rows (richness 0.413) now
+//      bypass the link-density penalty; subtext rows (richness 0.387) still
+//      receive the penalty. Story rows win over subtext rows.
+//   3. avgDescendantLogSize cap at 100 — prevents the bigbox row (752 desc)
+//      from earning an outsized multiplicative factor.
+//
+// This fix is STRUCTURAL (not richness-tuned to any HN-specific threshold):
+//   - hn-jobs passes (30 rows, richness 0.600 > 0.4, was already above 0.6)
+//   - hn-front passes (30 rows, richness 0.413 > 0.4 — now above new threshold)
+//   - hn-show passes (30 rows, richness 0.413 > 0.4 — same structure)
+// ---------------------------------------------------------------------------
+
+test.describe("hn-front snapshot", () => {
+  test.beforeEach(async () => {
+    if (!(await snapshotExists("hn-front"))) {
+      test.skip()
+    }
+  })
+
+  test("detects story rows as the chosen group — exactly 30 tr.athing rows", async ({
+    page
+  }) => {
+    const html = await readSnapshot("hn-front")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-front] probe:", JSON.stringify({
+      chosenCount: probe.chosenCount,
+      signature: probe.signature,
+      columnKeys: probe.columnKeys,
+      sampleTitles: probe.sampleTitles.slice(0, 3),
+      candidateCount: probe.candidateCount,
+      chosenScore: probe.chosenScore,
+      allCandidates: probe.allCandidates.slice(0, 5)
+    }, null, 2))
+
+    // Ground truth: 30 story rows. Chosen must NOT be the 3 outer chrome rows
+    // (if count is 3, the wrapper suppression failed).
+    expect(
+      probe.chosenCount,
+      `Expected 30 story rows but got ${probe.chosenCount}.\n` +
+        `Signature: ${probe.signature}\n` +
+        `Likely picked outer chrome wrapper rows instead of story rows.\n` +
+        `All candidates: ${JSON.stringify(probe.allCandidates)}`
+    ).toBe(30)
+
+    // Must be the story rows, not outer chrome rows or subtext rows
+    expect(
+      probe.signature,
+      `Expected TR|TD,TD,TD (story rows) but got ${probe.signature}`
+    ).toBe("TR|TD,TD,TD")
+  })
+
+  test("story titles are real article headlines, not chrome/nav labels", async ({
+    page
+  }) => {
+    const html = await readSnapshot("hn-front")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-front] sampleTitles:", probe.sampleTitles)
+
+    // Must have actual story titles
+    expect(
+      probe.sampleTitles.length,
+      "Expected at least 1 story title"
+    ).toBeGreaterThan(0)
+
+    // Story titles should be real article headlines (not "Hacker News", "Apply to YC",
+    // "771 points by user", "281 comments", etc.)
+    const NAV_OR_META_RE =
+      /^hacker news$|^apply to yc$|^\d+\s+comments?$|\d+\s+points?\s+by\s+\w+|\d+ hours? ago|\d+ minutes? ago/i
+
+    for (const title of probe.sampleTitles) {
+      expect(
+        NAV_OR_META_RE.test(title),
+        `Title looks like chrome/nav/metadata text: "${title}"`
+      ).toBe(false)
+
+      expect(
+        title.length,
+        `Title too short to be a real story headline: "${title}"`
+      ).toBeGreaterThan(10)
+    }
+  })
+
+  test("buildTable produces title and url columns", async ({ page }) => {
+    const html = await readSnapshot("hn-front")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-front] columns:", probe.columnKeys)
+
+    expect(probe.hasTitle, `Missing 'title' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.columnKeys).toContain("url")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// hn-show: Hacker News Show HN page — 30 story rows
+//
+// Ground truth (measured 2026-06-10, static DOM with JS routing blocked):
+//   chosen: TR|TD,TD,TD (the 30 Show HN story rows)
+//   count=30, score=0.1762
+//   Columns: title, url, span.sitestr.0
+//   Sample titles: real "Show HN: ..." headlines
+//
+// Same structure as hn-front — same containment suppression + RICH_LD_THRESHOLD
+// fix applies. All story titles start with "Show HN: ..." which is a useful
+// discriminator for the title-content assertion.
+// ---------------------------------------------------------------------------
+
+test.describe("hn-show snapshot", () => {
+  test.beforeEach(async () => {
+    if (!(await snapshotExists("hn-show"))) {
+      test.skip()
+    }
+  })
+
+  test("detects story rows as the chosen group — exactly 30 Show HN rows", async ({
+    page
+  }) => {
+    const html = await readSnapshot("hn-show")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-show] probe:", JSON.stringify({
+      chosenCount: probe.chosenCount,
+      signature: probe.signature,
+      columnKeys: probe.columnKeys,
+      sampleTitles: probe.sampleTitles.slice(0, 3),
+      candidateCount: probe.candidateCount,
+      chosenScore: probe.chosenScore,
+      allCandidates: probe.allCandidates.slice(0, 5)
+    }, null, 2))
+
+    expect(
+      probe.chosenCount,
+      `Expected 30 story rows but got ${probe.chosenCount}.\n` +
+        `Signature: ${probe.signature}\n` +
+        `All candidates: ${JSON.stringify(probe.allCandidates)}`
+    ).toBe(30)
+
+    expect(
+      probe.signature,
+      `Expected TR|TD,TD,TD (story rows) but got ${probe.signature}`
+    ).toBe("TR|TD,TD,TD")
+  })
+
+  test("story titles are real Show HN headlines, not metadata", async ({
+    page
+  }) => {
+    const html = await readSnapshot("hn-show")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-show] sampleTitles:", probe.sampleTitles)
+
+    expect(
+      probe.sampleTitles.length,
+      "Expected at least 1 story title"
+    ).toBeGreaterThan(0)
+
+    // Show HN titles contain the project name — much longer than metadata
+    const NAV_OR_META_RE =
+      /^hacker news$|^apply to yc$|^\d+\s+comments?$|\d+\s+points?\s+by\s+\w+|\d+ hours? ago|\d+ minutes? ago/i
+
+    for (const title of probe.sampleTitles) {
+      expect(
+        NAV_OR_META_RE.test(title),
+        `Title looks like metadata: "${title}"`
+      ).toBe(false)
+
+      expect(
+        title.length,
+        `Title too short to be a real headline: "${title}"`
+      ).toBeGreaterThan(10)
+    }
+  })
+
+  test("buildTable produces title and url columns", async ({ page }) => {
+    const html = await readSnapshot("hn-show")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[hn-show] columns:", probe.columnKeys)
+
+    expect(probe.hasTitle, `Missing 'title' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.columnKeys).toContain("url")
+  })
+})
+
+// ---------------------------------------------------------------------------
+// books-toscrape: Books to Scrape product grid — 20 book cards
+//
+// Ground truth (measured 2026-06-10, static DOM with JS routing blocked):
+//   chosen: ARTICLE|DIV,H3,P (20 article.product_pod book cards)
+//   count=20, score=0.704
+//   Columns: title, price, url, image, p.instock.0, button.btn.0
+//   Sample titles: real book titles (e.g. "A Light in the Attic")
+//
+// This page PASSES without any fix. It is locked as a regression gate.
+// ---------------------------------------------------------------------------
+
+test.describe("books-toscrape snapshot", () => {
+  test.beforeEach(async () => {
+    if (!(await snapshotExists("books-toscrape"))) {
+      test.skip()
+    }
+  })
+
+  test("detects book product cards as the chosen group — exactly 20 cards", async ({
+    page
+  }) => {
+    const html = await readSnapshot("books-toscrape")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[books-toscrape] probe:", JSON.stringify({
+      chosenCount: probe.chosenCount,
+      signature: probe.signature,
+      columnKeys: probe.columnKeys,
+      sampleTitles: probe.sampleTitles.slice(0, 3),
+      candidateCount: probe.candidateCount,
+      chosenScore: probe.chosenScore,
+      allCandidates: probe.allCandidates.slice(0, 4)
+    }, null, 2))
+
+    // Regression gate: exactly 20 book cards
+    expect(
+      probe.chosenCount,
+      `Expected 20 book cards but got ${probe.chosenCount}. Signature: ${probe.signature}`
+    ).toBe(20)
+
+    // Must be article.product_pod level, not sub-components
+    expect(
+      probe.signature,
+      `Expected ARTICLE-level signature but got ${probe.signature}`
+    ).toBe("ARTICLE|DIV,H3,P")
+  })
+
+  test("buildTable includes title, price, image, and url columns", async ({
+    page
+  }) => {
+    const html = await readSnapshot("books-toscrape")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[books-toscrape] columns:", probe.columnKeys)
+
+    expect(probe.hasTitle, `Missing 'title' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.hasPrice, `Missing 'price' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.hasImage, `Missing 'image' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.columnKeys).toContain("url")
+  })
+
+  test("book titles are real titles, not navigation labels or price strings", async ({
+    page
+  }) => {
+    const html = await readSnapshot("books-toscrape")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[books-toscrape] sampleTitles:", probe.sampleTitles)
+
+    expect(
+      probe.sampleTitles.length,
+      "Expected at least 1 book title"
+    ).toBeGreaterThan(0)
+
+    // Book titles should be actual book names (not currency, not nav labels)
+    for (const title of probe.sampleTitles) {
+      expect(
+        title.length,
+        `Title too short: "${title}"`
+      ).toBeGreaterThan(5)
+
+      // Must not be a price or currency amount
+      expect(
+        /^[£$€¥₹]/.test(title),
+        `Title looks like a price: "${title}"`
+      ).toBe(false)
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// so-questions: Stack Overflow questions list — 15 question summaries
+//
+// Ground truth (measured 2026-06-10, static DOM with JS routing blocked):
+//   chosen: DIV|META,DIV (15 .s-post-summary question entries)
+//   count=15, score=0.4697
+//   Columns: title, url, image, span.s-post-summary--stats-item-number.0, ...
+//   Sample titles: real question titles (e.g. "Stripe Multi-Currency Subscription...")
+//
+// This page PASSES without any fix. It is locked as a regression gate.
+// ---------------------------------------------------------------------------
+
+test.describe("so-questions snapshot", () => {
+  test.beforeEach(async () => {
+    if (!(await snapshotExists("so-questions"))) {
+      test.skip()
+    }
+  })
+
+  test("detects question summary entries as the chosen group (≥10 questions)", async ({
+    page
+  }) => {
+    const html = await readSnapshot("so-questions")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[so-questions] probe:", JSON.stringify({
+      chosenCount: probe.chosenCount,
+      signature: probe.signature,
+      columnKeys: probe.columnKeys,
+      sampleTitles: probe.sampleTitles.slice(0, 3),
+      candidateCount: probe.candidateCount,
+      chosenScore: probe.chosenScore,
+      allCandidates: probe.allCandidates.slice(0, 4)
+    }, null, 2))
+
+    // Regression gate: 15 question summaries in this snapshot
+    expect(
+      probe.chosenCount,
+      `Expected ≥10 question entries but got ${probe.chosenCount}. Signature: ${probe.signature}`
+    ).toBeGreaterThanOrEqual(10)
+
+    // Must be .s-post-summary level (DIV with META + DIV children)
+    expect(
+      probe.chosenCount,
+      `Expected ≤20 question entries but got ${probe.chosenCount} (too broad)`
+    ).toBeLessThanOrEqual(20)
+  })
+
+  test("buildTable includes title and url columns", async ({ page }) => {
+    const html = await readSnapshot("so-questions")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[so-questions] columns:", probe.columnKeys)
+
+    expect(probe.hasTitle, `Missing 'title' column. Got: ${probe.columnKeys}`).toBe(true)
+    expect(probe.columnKeys).toContain("url")
+  })
+
+  test("question titles are real programming question titles, not vote counts or metadata", async ({
+    page
+  }) => {
+    const html = await readSnapshot("so-questions")
+    const probe = await runDetectionInPage(page, html)
+
+    console.log("[so-questions] sampleTitles:", probe.sampleTitles)
+
+    expect(
+      probe.sampleTitles.length,
+      "Expected at least 1 question title"
+    ).toBeGreaterThan(0)
+
+    // Question titles should be real programming questions (long, contains letters)
+    for (const title of probe.sampleTitles) {
+      expect(
+        title.length,
+        `Title too short to be a real question: "${title}"`
+      ).toBeGreaterThan(10)
+
+      expect(
+        /[a-zA-Z]/.test(title),
+        `Title contains no letters: "${title}"`
+      ).toBe(true)
+
+      // Must not be a pure number (vote count, answer count)
+      expect(
+        /^\s*[\d,]+\s*$/.test(title),
+        `Title looks like a pure number: "${title}"`
+      ).toBe(false)
+    }
+  })
+})

@@ -63,6 +63,38 @@ const TARGETS: SnapshotTarget[] = [
     waitForSelector: ".athing"
   },
   {
+    name: "hn-front",
+    url: "https://news.ycombinator.com/news",
+    description: "Hacker News front page — 30 story rows (tr.athing)",
+    scrollToLoad: false,
+    extraWaitMs: 500,
+    waitForSelector: "tr.athing"
+  },
+  {
+    name: "hn-show",
+    url: "https://news.ycombinator.com/show",
+    description: "Hacker News Show HN — 30 story rows (tr.athing)",
+    scrollToLoad: false,
+    extraWaitMs: 500,
+    waitForSelector: "tr.athing"
+  },
+  {
+    name: "books-toscrape",
+    url: "https://books.toscrape.com/",
+    description: "Books to Scrape — 20 article.product_pod book cards",
+    scrollToLoad: false,
+    extraWaitMs: 1000,
+    waitForSelector: "article.product_pod"
+  },
+  {
+    name: "so-questions",
+    url: "https://stackoverflow.com/questions",
+    description: "Stack Overflow questions list — .s-post-summary entries",
+    scrollToLoad: false,
+    extraWaitMs: 1000,
+    waitForSelector: ".s-post-summary"
+  },
+  {
     name: "github-trending",
     url: "https://github.com/trending",
     description: "GitHub trending repositories — structured list of repos",
