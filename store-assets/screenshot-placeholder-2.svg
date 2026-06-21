@@ -1,0 +1,52 @@
+<svg width="1280" height="800" viewBox="0 0 1280 800" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <rect width="1280" height="800" fill="#EEF1F6"/>
+  <!-- faint decorative shapes -->
+  <circle cx="1190" cy="740" r="280" fill="#E4E7F6"/>
+  <circle cx="110" cy="70" r="150" fill="#E7E9F4"/>
+
+  <!-- placeholder tag -->
+  <rect x="1084" y="28" width="170" height="30" rx="15" fill="#FBBF24"/>
+  <text x="1169" y="48" font-size="12" font-weight="700" fill="#3b2f00" text-anchor="middle" letter-spacing="0.5">PLACEHOLDER</text>
+
+  <!-- logo -->
+  <g transform="translate(580,128)">
+    <rect width="120" height="120" rx="28" fill="#4F46E5"/>
+    <rect x="44" y="30" width="58" height="13" rx="6.5" fill="#FBBF24"/>
+    <rect x="28" y="58" width="58" height="13" rx="6.5" fill="#FFFFFF"/>
+    <rect x="28" y="78" width="58" height="13" rx="6.5" fill="#FFFFFF"/>
+  </g>
+
+  <!-- wordmark + tagline -->
+  <text x="640" y="322" font-size="66" font-weight="800" fill="#1F2937" text-anchor="middle">Pluck</text>
+  <text x="640" y="366" font-size="24" fill="#5B6470" text-anchor="middle">Export any list on the web as CSV</text>
+
+  <!-- feature pills -->
+  <g font-size="15" font-weight="600" fill="#4F46E5" text-anchor="middle">
+    <rect x="288" y="412" width="214" height="46" rx="23" fill="#E8EAFD"/>
+    <text x="395" y="441">Auto-detect any list</text>
+    <rect x="522" y="412" width="236" height="46" rx="23" fill="#E8EAFD"/>
+    <text x="640" y="441">100% local &#183; no tracking</text>
+    <rect x="778" y="412" width="214" height="46" rx="23" fill="#E8EAFD"/>
+    <text x="885" y="441">One-click CSV export</text>
+  </g>
+
+  <!-- flow hint: list -> CSV -->
+  <g transform="translate(0,0)">
+    <!-- list card -->
+    <rect x="470" y="528" width="140" height="104" rx="12" fill="#FFFFFF" stroke="#E1E5EA"/>
+    <rect x="490" y="550" width="100" height="11" rx="5.5" fill="#C7CDD4"/>
+    <rect x="490" y="572" width="100" height="11" rx="5.5" fill="#D6DBE2"/>
+    <rect x="490" y="594" width="78" height="11" rx="5.5" fill="#D6DBE2"/>
+    <!-- arrow -->
+    <line x1="628" y1="580" x2="690" y2="580" stroke="#4F46E5" stroke-width="3"/>
+    <path d="M686 572 L700 580 L686 588 Z" fill="#4F46E5"/>
+    <!-- csv file -->
+    <rect x="712" y="528" width="120" height="104" rx="12" fill="#FFFFFF" stroke="#E1E5EA"/>
+    <path d="M732 548 h56 l16 16 v44 a4 4 0 0 1 -4 4 h-64 a4 4 0 0 1 -4 -4 v-56 a4 4 0 0 1 4 -4 z" fill="#F4F4FB" stroke="#D7D9EC"/>
+    <rect x="730" y="600" width="84" height="22" rx="6" fill="#4F46E5"/>
+    <text x="772" y="616" font-size="13" font-weight="700" fill="#FFFFFF" text-anchor="middle">CSV</text>
+  </g>
+
+  <!-- footer caption -->
+  <text x="640" y="770" font-size="14" fill="#9AA3AD" text-anchor="middle">Placeholder store screenshot &#183; deterministic &#183; 100% local &#183; free &amp; open source (MIT)</text>
+</svg>
