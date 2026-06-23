@@ -743,3 +743,82 @@ describe("img.alt title guard — marketing alt rejected in favour of h3 title",
     ).not.toContain("15% off")
   })
 })
+
+// ---------------------------------------------------------------------------
+// Issue #2 — lazy-grid image column not dropped (presence marker)
+//
+// When every <img> in a record is a placeholder (data: URI / LQIP) at detect
+// time, pickImageSrc returns "" for all of them. The fix emits row["image"] = ""
+// as a presence marker so inferColumns keeps the image column alive.
+//
+// Gate (a): record with placeholder-only <img> → image key present, value ""
+//           AND buildTable([record]).columns includes "image".
+// Gate (b): text-only record (NO <img>) → NO image column (marker must not leak).
+// ---------------------------------------------------------------------------
+
+describe("issue #2: lazy-grid image presence marker", () => {
+  it("(a) placeholder-only img: row has image key with empty value", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div class="card">
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" />
+        <a href="https://shop.example.com/p/lazy-1"><span>Lazy Product Alpha</span></a>
+        <span class="price">$49.99</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    // Key must be present (presence marker for inferColumns)
+    expect(Object.prototype.hasOwnProperty.call(row, "image")).toBe(true)
+    // Value must be empty — no real URL yet
+    expect(row["image"]).toBe("")
+  })
+
+  it("(a) buildTable on a set of placeholder-only-img records includes image column", () => {
+    const makeCard = (id: number) => {
+      const doc = new DOMParser().parseFromString(
+        `<div class="card">
+          <img src="data:image/gif;base64,R0lGODlh" />
+          <a href="https://shop.example.com/p/${id}"><span>Product ${id}</span></a>
+          <span class="price">$${id}.99</span>
+        </div>`,
+        "text/html"
+      )
+      return doc.body.firstElementChild!
+    }
+    const records = [1, 2, 3].map(makeCard)
+    const table = buildTable(records)
+    const colKeys = table.columns.map((c) => c.key)
+    expect(colKeys).toContain("image")
+  })
+
+  it("(b) text-only record with no <img> does NOT get an image column", () => {
+    const doc = new DOMParser().parseFromString(
+      `<li>
+        <a href="https://news.ycombinator.com/item?id=12345">Show HN: Some cool project that does things</a>
+        <span class="sitestr">github.com/example</span>
+      </li>`,
+      "text/html"
+    )
+    const record = doc.body.firstElementChild!
+    const row = extractRow(record)
+    // No <img> in record — must not gain a spurious image key
+    expect(Object.prototype.hasOwnProperty.call(row, "image")).toBe(false)
+
+    // buildTable must also produce no image column for a set of text-only records
+    const makeTextRecord = (i: number) => {
+      const d = new DOMParser().parseFromString(
+        `<li>
+          <a href="https://news.ycombinator.com/item?id=${i}">Story title number ${i} about programming</a>
+          <span class="sitestr">example.com</span>
+        </li>`,
+        "text/html"
+      )
+      return d.body.firstElementChild!
+    }
+    const records = [1, 2, 3].map(makeTextRecord)
+    const table = buildTable(records)
+    const colKeys = table.columns.map((c) => c.key)
+    expect(colKeys).not.toContain("image")
+  })
+})

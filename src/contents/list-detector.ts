@@ -73,6 +73,44 @@ export const config: PlasmoCSConfig = {
 }
 
 // ---------------------------------------------------------------------------
+// Helper: settle lazy images in a bounded set of records (issue #2)
+//
+// On lazy-loaded grids every visible card's <img> may still be a placeholder
+// (data:/LQIP) at detect time because the browser hasn't painted the real src
+// yet. Calling scrollIntoView + waiting a frame lets the browser swap the
+// placeholder for the real URL so pickImageSrc sees currentSrc.
+//
+// Bounded to MAX_SETTLE_RECORDS so the in-view path is not noticeably slower.
+// Feature-detected throughout: no-op in happy-dom/CSP/environments where
+// requestAnimationFrame or scrollIntoView are absent.
+// ---------------------------------------------------------------------------
+
+const MAX_SETTLE_RECORDS = 12
+
+function rafTick(): Promise<void> {
+  if (typeof requestAnimationFrame === "function") {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+  }
+  return new Promise((resolve) => setTimeout(resolve, 50))
+}
+
+async function settleRecords(records: Element[]): Promise<void> {
+  const slice = records.slice(0, MAX_SETTLE_RECORDS)
+  for (const el of slice) {
+    try {
+      if (typeof (el as HTMLElement).scrollIntoView === "function") {
+        ;(el as HTMLElement).scrollIntoView({ block: "nearest" })
+      }
+    } catch {
+      // scrollIntoView unavailable or CSP — skip
+    }
+  }
+  // Two rAF ticks: first lets layout resolve; second lets lazy loaders fire.
+  await rafTick()
+  await rafTick()
+}
+
+// ---------------------------------------------------------------------------
 // Module-level state
 // ---------------------------------------------------------------------------
 
@@ -110,11 +148,16 @@ function buildCandidateId(c: import("~src/lib/detection/types").RecordCandidate)
  * Enriches a candidate in-place with inferred fields, a real content sample,
  * and a stable candidateId. Runs buildTable on a small sample to avoid
  * performance impact from full-table extraction at detection time.
+ *
+ * Calls settleRecords on the sample first (issue #2) so lazy <img> elements
+ * have a chance to swap their placeholder src for a real URL before extraction.
+ * Uses a tiny cap (ENRICH_SAMPLE_SIZE) to keep DETECT latency low.
  */
-function enrichCandidate(
+async function enrichCandidate(
   c: import("~src/lib/detection/types").RecordCandidate
-): void {
+): Promise<void> {
   const sample = c.records.slice(0, ENRICH_SAMPLE_SIZE)
+  await settleRecords(sample)
   const table = buildTable(sample)
 
   c.fields = table.columns.map((col) => col.key)
@@ -175,22 +218,25 @@ chrome.runtime.onMessage.addListener(
     const { type } = message
 
     if (type === "DETECT") {
-      lastDetection = detectRecords(document.body)
-      // Enrich each candidate with inferred fields + content sample + stable id
-      for (const c of lastDetection.candidates) {
-        enrichCandidate(c)
-      }
-      const candidates = summariseCandidates(lastDetection)
-      const chosenIndex =
-        lastDetection.chosen !== null
-          ? lastDetection.candidates.indexOf(lastDetection.chosen)
-          : -1
+      // Async handler — settleRecords inside enrichCandidate requires async
+      ;(async () => {
+        lastDetection = detectRecords(document.body)
+        // Enrich each candidate with inferred fields + content sample + stable id
+        for (const c of lastDetection.candidates) {
+          await enrichCandidate(c)
+        }
+        const candidates = summariseCandidates(lastDetection)
+        const chosenIndex =
+          lastDetection.chosen !== null
+            ? lastDetection.candidates.indexOf(lastDetection.chosen)
+            : -1
 
-      logger.log("DETECT", candidates.length, "candidates, chosen:", chosenIndex)
+        logger.log("DETECT", candidates.length, "candidates, chosen:", chosenIndex)
 
-      const response: DetectResponse = { candidates, chosenIndex }
-      sendResponse(response)
-      return false
+        const response: DetectResponse = { candidates, chosenIndex }
+        sendResponse(response)
+      })()
+      return true // async response
     }
 
     if (type === "HIGHLIGHT") {
@@ -211,23 +257,28 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (type === "PREVIEW") {
-      const idx = message.candidateIndex as number
-      if (!lastDetection || idx < 0 || idx >= lastDetection.candidates.length) {
-        lastDetection = detectRecords(document.body)
-      }
+      // Async handler — settleRecords before buildTable (issue #2)
+      ;(async () => {
+        const idx = message.candidateIndex as number
+        if (!lastDetection || idx < 0 || idx >= lastDetection.candidates.length) {
+          lastDetection = detectRecords(document.body)
+        }
 
-      const candidate = lastDetection?.candidates[idx]
-      if (!candidate) {
-        sendResponse({ table: { columns: [], rows: [] } } satisfies PreviewResponse)
-        return false
-      }
+        const candidate = lastDetection?.candidates[idx]
+        if (!candidate) {
+          sendResponse({ table: { columns: [], rows: [] } } satisfies PreviewResponse)
+          return
+        }
 
-      const previewRecords = candidate.records.slice(0, PREVIEW_ROW_LIMIT)
-      const table = buildTable(previewRecords)
+        const previewRecords = candidate.records.slice(0, PREVIEW_ROW_LIMIT)
+        // Settle lazy images before extraction so currentSrc is populated (issue #2)
+        await settleRecords(previewRecords)
+        const table = buildTable(previewRecords)
 
-      logger.log("PREVIEW", table.columns.length, "cols,", table.rows.length, "rows")
-      sendResponse({ table } satisfies PreviewResponse)
-      return false
+        logger.log("PREVIEW", table.columns.length, "cols,", table.rows.length, "rows")
+        sendResponse({ table } satisfies PreviewResponse)
+      })()
+      return true // async response
     }
 
     if (type === "HARVEST_AND_EXTRACT") {
@@ -458,6 +509,8 @@ chrome.runtime.onMessage.addListener(
           return
         }
 
+        // Settle lazy images before extraction so currentSrc is populated (issue #2)
+        await settleRecords(candidate.records)
         const table = buildTable(candidate.records)
         logger.log(
           "HARVEST_AND_EXTRACT",

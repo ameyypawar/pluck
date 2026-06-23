@@ -63,14 +63,17 @@ describe("extractRow — image extraction", () => {
     expect(row["image"]).toBe("https://cdn.example.com/photo.jpg")
   })
 
-  it("skips data-uri placeholder src", () => {
+  it("emits empty-string presence marker when only img has placeholder src (issue #2)", () => {
+    // With the lazy-grid fix, a record that contains an <img> but whose only src
+    // is a data: placeholder now emits row["image"] = "" as a presence marker so
+    // inferColumns keeps the image column alive for the scroll-harvest upgrade path.
     const doc = new DOMParser().parseFromString(
       `<li><img src="data:image/gif;base64,R0lGODlh" /></li>`,
       "text/html"
     )
     const li = doc.querySelector("li")!
     const row = extractRow(li)
-    expect(row["image"]).toBeUndefined()
+    expect(row["image"]).toBe("")
   })
 })
 

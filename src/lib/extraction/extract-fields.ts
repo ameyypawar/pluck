@@ -290,13 +290,33 @@ export function extractRow(record: Element): ExtractedRow {
   if (canonical) row["url"] = canonical
 
   // --- Images → single canonical image ---
+  //
+  // On lazy-loaded grids the browser may not have painted the real src yet at
+  // detect time — every <img> is a data:/LQIP placeholder and pickImageSrc
+  // returns "". Without a marker, inferColumns sees presence 0 and prunes the
+  // image column, dropping it from every subsequent PREVIEW/HARVEST export.
+  //
+  // Fix (issue #2): when the record contains ≥1 <img> but no real URL was
+  // found yet, set row["image"] = "" (an empty presence marker) so inferColumns
+  // counts the key as present (presenceCount >= 1) and keeps the column. The
+  // scroll-harvest accumulator will upgrade the empty marker to a real URL once
+  // the lazy image paints. The marker is ONLY emitted when querySelector("img")
+  // is non-null — text-only records (HN, job boards, search results) NEVER
+  // gain a spurious empty image column.
   const images = Array.from(record.querySelectorAll("img")) as HTMLImageElement[]
+  let imageSrcFound = false
   for (const img of images) {
     const src = pickImageSrc(img)
     if (src) {
       row["image"] = src
+      imageSrcFound = true
       break
     }
+  }
+  if (!imageSrcFound && images.length > 0) {
+    // Presence marker: no real URL yet (lazy grid, placeholder-only at detect
+    // time). Keeps the image column alive so it is not pruned by inferColumns.
+    row["image"] = ""
   }
 
   // --- Text classification ---
