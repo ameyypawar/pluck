@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Lazy Grid Fixture</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      padding: 12px;
+    }
+    /*
+     * Each card is a DIV whose direct children appear in order: SPAN, A, SPAN
+     * This makes tagSignature = "DIV|SPAN,A,SPAN" but coreSignatureOf = "DIV|A,SPAN"
+     * (sorted+deduped). The difference is intentional and mandatory for the gate:
+     * if children were already sorted/dedup-free (e.g. DIV|A,IMG) the pre-fix
+     * code harvests fine and the #1 bug test would not bite.
+     * DO NOT "tidy" the child order to match coreSignatureOf — that would make
+     * the gate vacuous.
+     */
+    .card {
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      overflow: hidden;
+      /* Explicit height so 8 initial cards don't fill the viewport — ensures
+         the page is scrollable and subsequent batches can be triggered. */
+      min-height: 200px;
+    }
+    .card .badge { font-size: 11px; color: #888; padding: 4px 8px; display: block; }
+    .card a { display: block; text-decoration: none; color: #111; padding: 4px 8px; }
+    .card img { width: 100%; height: 120px; object-fit: cover; display: block; }
+    .card .label { font-size: 12px; padding: 4px 8px; display: block; }
+    /* Extra height spacer below grid so the page is always scrollable even with
+       few cards rendered. Virtualization mounts cards as the user scrolls into
+       the spacer. */
+    #scroll-spacer {
+      height: 2000px;
+    }
+  </style>
+</head>
+<body>
+
+<!--
+  FIXTURE DESIGN NOTES
+  ====================
+
+  Child tag order: SPAN > A > SPAN (badge, anchor, label)
+    - tagSignature  = "DIV|SPAN,A,SPAN"   (raw ordered children)
+    - coreSignatureOf = "DIV|A,SPAN"      (sorted+deduped)
+  These differ, which means:
+    - The pre-#1 bug code used chosen.signature (= "DIV|SPAN,A,SPAN")
+      as the MutationObserver predicate; freshly mounted cards whose
+      coreSignatureOf is "DIV|A,SPAN" would NOT match → harvest captures nothing.
+    - The post-#1 fix uses coreSignatureOf(records[0]) (= "DIV|A,SPAN"),
+      which matches remounted cards → harvest grows.
+  DO NOT reorder children to make tagSignature == coreSignatureOf.
+
+  LQIP lazy images:
+    - src starts as a 1×1 data: placeholder (LQIP).
+    - data-src holds the real URL (https://example.com/img/<id>.jpg).
+    - An IntersectionObserver swaps data-src → src when the card enters
+      the viewport, simulating Amazon/generic lazy-image swap.
+    - accumulator.add() IMAGE_UPGRADE logic upgrades stored placeholder
+      to the real src on remount (proves #2 fix works).
+
+  Windowed/virtualized section:
+    - INITIAL_COUNT (8) cards are rendered at load — strictly less than
+      TOTAL_CARDS (24) so "harvest count > in-view count" is provable.
+    - The page has a #scroll-spacer (2000px) below the grid so there is
+      always room to scroll even when only 8 cards are mounted.
+    - window.mountNextBatch() is exposed for the test to call directly,
+      simulating what a scroll event would trigger. This is more reliable
+      than depending on scroll events firing from window.scrollTo() in the
+      Playwright context. The test calls mountNextBatch() N times to
+      simulate scrolling through the full list, then the accumulator must
+      dedupe remounts by data-id.
+    - The scroll event listener also calls mountNextBatch() when fired
+      natively (e.g. via mouse.wheel), so the fixture works in both modes.
+-->
+
+<div id="grid"></div>
+<div id="scroll-spacer"></div>
+
+<script>
+(function () {
+  var TOTAL_CARDS = 24;
+  var INITIAL_COUNT = 8;    // cards visible at load (< TOTAL_CARDS)
+  var BATCH_SIZE = 8;       // how many to mount per batch step
+
+  // ---- card factory -------------------------------------------------------
+
+  function makeCard(id) {
+    var div = document.createElement('div');
+    div.className = 'card';
+    div.setAttribute('data-id', 'item-' + id);
+
+    /*
+     * Child order: SPAN.badge, A, SPAN.label
+     * tagSignature  = "DIV|SPAN,A,SPAN"
+     * coreSignatureOf = "DIV|A,SPAN"   (sorted+deduped)
+     * This difference is what makes the #1-bug gate non-vacuous.
+     */
+    var badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'Item #' + id;
+
+    var anchor = document.createElement('a');
+    anchor.href = 'https://example.com/product/' + id;
+    anchor.textContent = 'Product ' + id + ' title text here';
+
+    var img = document.createElement('img');
+    img.loading = 'lazy';
+    // LQIP placeholder — 1×1 transparent GIF (data: URI)
+    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    img.setAttribute('data-src', 'https://example.com/img/' + id + '.jpg');
+    img.alt = 'Product image ' + id;
+    anchor.appendChild(img);
+
+    var label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = '$' + (9.99 + id).toFixed(2);
+
+    div.appendChild(badge);
+    div.appendChild(anchor);
+    div.appendChild(label);
+    return div;
+  }
+
+  // ---- IntersectionObserver: swap data-src → src (LQIP reveal) -----------
+
+  var imgObserver = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) {
+        var img = entry.target;
+        var real = img.getAttribute('data-src');
+        if (real) {
+          img.src = real;
+          img.removeAttribute('data-src');
+        }
+        imgObserver.unobserve(img);
+      }
+    });
+  }, { rootMargin: '0px', threshold: 0.1 });
+
+  // ---- mount / unmount helpers --------------------------------------------
+
+  var grid = document.getElementById('grid');
+  var mounted = [];   // array of {id, el} currently in DOM
+  var nextSlot = 0;   // next card index to mount
+
+  function mountBatch(startId, count) {
+    for (var i = 0; i < count; i++) {
+      var id = startId + i;
+      if (id >= TOTAL_CARDS) break;
+      var card = makeCard(id);
+      grid.appendChild(card);
+      mounted.push({ id: id, el: card });
+      imgObserver.observe(card.querySelector('img'));
+    }
+  }
+
+  function unmountOldest(count) {
+    var removed = mounted.splice(0, count);
+    removed.forEach(function (item) { item.el.remove(); });
+  }
+
+  // ---- initial render -----------------------------------------------------
+
+  mountBatch(0, INITIAL_COUNT);
+  nextSlot = INITIAL_COUNT;
+
+  // ---- public API for test to call directly (reliable in Playwright) ------
+  //
+  // mountNextBatch() simulates what happens when the user scrolls to the
+  // bottom. The test calls this instead of relying on scroll events from
+  // window.scrollTo(), which may not fire in all Playwright contexts.
+
+  window.mountNextBatch = function () {
+    if (nextSlot >= TOTAL_CARDS) return false;
+    // Unmount oldest batch to simulate off-screen virtualization
+    if (mounted.length >= BATCH_SIZE) {
+      unmountOldest(BATCH_SIZE);
+    }
+    mountBatch(nextSlot, BATCH_SIZE);
+    nextSlot += BATCH_SIZE;
+    return true; // more cards available
+  };
+
+  // ---- scroll event listener (native scroll, e.g. via mouse.wheel) --------
+
+  window.addEventListener('scroll', function () {
+    if (nextSlot >= TOTAL_CARDS) return;
+    var scrolled = window.scrollY + window.innerHeight;
+    var docH = document.documentElement.scrollHeight;
+    if (scrolled >= docH - 400) {
+      window.mountNextBatch();
+    }
+  });
+
+  // expose for test introspection
+  window.__lazyGrid = {
+    TOTAL_CARDS: TOTAL_CARDS,
+    INITIAL_COUNT: INITIAL_COUNT,
+    getMountedCount: function () { return mounted.length; },
+    getNextSlot: function () { return nextSlot; }
+  };
+})();
+</script>
+</body>
+</html>

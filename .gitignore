@@ -10,6 +10,7 @@
 /coverage
 /tests/e2e/test-results
 /tests/e2e/detection-bundle.js
+/tests/e2e/harvest-bundle.js
 
 # misc
 .DS_Store

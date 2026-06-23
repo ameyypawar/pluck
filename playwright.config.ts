@@ -35,7 +35,17 @@ export default defineConfig({
   },
   projects: [
     {
+      // JS-blocked snapshot suite — frozen DOM, no lazy images, no scroll.
+      // Route interception policy lives inside runDetectionInPage().
       name: "chromium",
+      testMatch: "**/detection.e2e.ts",
+      use: { ...devices["Desktop Chrome"] }
+    },
+    {
+      // JS-enabled live-DOM suite — real lazy images, real scroll, real MutationObserver.
+      // Must NOT share page-route policy with the detection project.
+      name: "live-dom",
+      testMatch: "**/live-dom.e2e.ts",
       use: { ...devices["Desktop Chrome"] }
     }
   ],

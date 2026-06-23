@@ -1,12 +1,13 @@
 /**
  * Playwright globalSetup — runs once before any test file.
  *
- * Builds the detection+extraction bundle (detection-bundle.js) that the
- * detection.e2e.ts suite injects into Chromium pages via page.addScriptTag.
+ * Builds both bundles:
+ *   - detection-bundle.js  used by detection.e2e.ts (window.pluck)
+ *   - harvest-bundle.js    used by live-dom.e2e.ts  (window.pluckHarvest)
  */
 
-import { buildDetectionBundle } from "./build-detection-bundle"
+import { buildDetectionBundle, buildHarvestBundle } from "./build-detection-bundle"
 
 export default async function globalSetup(): Promise<void> {
-  await buildDetectionBundle()
+  await Promise.all([buildDetectionBundle(), buildHarvestBundle()])
 }
