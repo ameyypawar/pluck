@@ -1,11 +1,12 @@
 {
   "name": "pluck",
   "displayName": "Pluck — Export any list on the web as CSV",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Auto-detects repeated listed items on any page and exports them as CSV. 100% local, zero network, zero telemetry.",
   "author": "Amey Pawar",
   "scripts": {
     "dev": "plasmo dev",
+    "prebuild": "node scripts/bump-version.mjs",
     "build": "plasmo build",
     "package": "plasmo package",
     "test": "vitest run",
