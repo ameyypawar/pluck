@@ -45,6 +45,7 @@ import { clearHighlight, highlightRecords } from "~src/lib/utils/highlight"
 import { logger } from "~src/lib/utils/logger"
 import type { DetectionResult } from "~src/lib/detection/types"
 import { detectRecords } from "~src/lib/detection/detect-records"
+import { coreSignatureOf } from "~src/lib/detection/signature"
 import {
   classifyVirtualization,
   hasCssVirtualSignature,
@@ -247,23 +248,78 @@ chrome.runtime.onMessage.addListener(
           }
           const countBefore = lastDetection?.candidates[idx]?.records.length ?? 0
 
-          // Build accumulator + install MutationObserver to catch nodes before unmount
-          const accumulator = new HarvestAccumulator()
-
-          // Determine the candidate's container signature for MutationObserver matching
+          // ---------------------------------------------------------------
+          // (1) BIND CANDIDATE BY CONTAINER ELEMENT IDENTITY — not by idx.
+          //
+          // Capture the container Element reference and its core signature
+          // ONCE before the scroll loop. This survives re-detection because
+          // the container Element object stays in the DOM; candidateId/idx
+          // can drift as new rows are discovered during scroll.
+          // ---------------------------------------------------------------
           const initialCandidate = lastDetection?.candidates[idx]
-          const candidateSig = initialCandidate?.signature ?? ""
+          const boundContainer: Element | null = initialCandidate?.container ?? null
+          const candidateSig: string = initialCandidate?.signature ?? ""
+
+          // ---------------------------------------------------------------
+          // (2) DETECT SCROLL SURFACE
+          //
+          // If the candidate's container (or a close ancestor) has
+          // overflow-y: auto/scroll AND scrollHeight > clientHeight, use it
+          // as the scrollContainer for the harvest loop. Otherwise scroll window.
+          //
+          // Feature-detected (getComputedStyle guard): safe in happy-dom / CSP.
+          // ---------------------------------------------------------------
+          let scrollContainer: Element | undefined = undefined
+          if (boundContainer) {
+            try {
+              const canCompute = typeof getComputedStyle === "function"
+              let el: Element | null = boundContainer
+              // Walk up at most 6 ancestors to find a scrollable wrapper
+              for (let hops = 0; hops < 6 && el; hops++) {
+                if (canCompute) {
+                  const style = getComputedStyle(el)
+                  const oy = style.overflowY
+                  if ((oy === "auto" || oy === "scroll") &&
+                      el.scrollHeight > el.clientHeight) {
+                    scrollContainer = el
+                    break
+                  }
+                }
+                el = el.parentElement
+              }
+            } catch {
+              // getComputedStyle unavailable / CSP / detached node — use window
+            }
+          }
+
+          // ---------------------------------------------------------------
+          // Build accumulator + MutationObserver
+          //
+          // Observer fix: match using coreSignatureOf (sorted+deduped) — the
+          // same format used by detect-records coreSignature. Also scans
+          // descendants of added subtrees (virtualizers may wrap records).
+          // ---------------------------------------------------------------
+          const accumulator = new HarvestAccumulator()
 
           const observer = new MutationObserver((mutations) => {
             for (const mutation of mutations) {
               for (const node of Array.from(mutation.addedNodes)) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue
                 const el = node as Element
-                // Check this node itself matches the candidate signature
-                if (candidateSig && el.tagName) {
-                  const nodeSig = `${el.tagName}|${Array.from(el.children).map((c) => c.tagName).join(",")}`
-                  if (nodeSig === candidateSig) {
-                    accumulator.add(el)
+                if (!candidateSig) continue
+
+                // Check the node itself
+                if (coreSignatureOf(el) === candidateSig) {
+                  accumulator.add(el)
+                  continue
+                }
+
+                // Check descendants — virtualizers may add a wrapper div
+                // whose children are the actual record elements
+                const descendants = Array.from(el.querySelectorAll("*"))
+                for (const desc of descendants) {
+                  if (coreSignatureOf(desc) === candidateSig) {
+                    accumulator.add(desc)
                   }
                 }
               }
@@ -271,14 +327,47 @@ chrome.runtime.onMessage.addListener(
           })
           observer.observe(document.body, { childList: true, subtree: true })
 
+          // ---------------------------------------------------------------
+          // (3) CHEAPENED harvestStep
+          //
+          // Queries only the bound container for currently-mounted records
+          // matching candidateSig via coreSignatureOf — no full re-detect on
+          // every step. Full detectRecords runs only once at start (above) and
+          // once at the end. If a step's container query returns 0 while the
+          // accumulator is non-empty, re-detect once before giving up (handles
+          // grid-root remount, e.g. Amazon SPA navigation).
+          // ---------------------------------------------------------------
+          let resolvedContainer: Element | null = boundContainer
+
+          const harvestStep = (): Element[] => {
+            if (!resolvedContainer) return []
+
+            // Query for all elements matching the candidate signature
+            const all = Array.from(resolvedContainer.querySelectorAll("*"))
+            const matched = all.filter((el) => coreSignatureOf(el) === candidateSig)
+
+            // Re-resolve once if mounted set is unexpectedly empty
+            if (matched.length === 0 && accumulator.size > 0) {
+              const reDetected = detectRecords(document.body)
+              lastDetection = reDetected
+              for (const c of reDetected.candidates) enrichCandidate(c)
+              // Find the candidate whose container matches by signature
+              const recovered = reDetected.candidates.find(
+                (c) => c.signature === candidateSig
+              )
+              if (recovered) {
+                resolvedContainer = recovered.container
+                return recovered.records
+              }
+              return []
+            }
+
+            return matched
+          }
+
           const harvestResult = await harvestAccumulating(accumulator, {
-            harvestStep: () => {
-              // Re-detect to get the currently-mounted candidate records
-              const detected = detectRecords(document.body)
-              lastDetection = detected
-              for (const c of detected.candidates) enrichCandidate(c)
-              return detected.candidates[idx]?.records ?? []
-            },
+            harvestStep,
+            scrollContainer,
             maxAttempts,
             onProgress: (done: number, total: number) => {
               postHarvestProgress(done, total)
@@ -291,7 +380,7 @@ chrome.runtime.onMessage.addListener(
           virtualizationState = classifyVirtualization(harvestResult.scrollSamples)
           virtualList = virtualizationState === "replacing"
 
-          // Re-detect one final time so lastDetection is fresh
+          // Final full re-detect so lastDetection is fresh
           lastDetection = detectRecords(document.body)
           for (const c of lastDetection.candidates) enrichCandidate(c)
 

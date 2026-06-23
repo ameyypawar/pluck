@@ -123,6 +123,22 @@ export interface HarvestAccumulatingOpts {
    * Called after each scroll attempt with (done, total) for progress reporting.
    */
   onProgress?: (done: number, total: number) => void
+  /**
+   * Optional inner scroll container (e.g. a div with overflow-y:auto/scroll that
+   * wraps the record list). When supplied, the loop scrolls this element
+   * (`scrollContainer.scrollTop += step`) instead of `window`. The viewport
+   * height and scroll height are read from the container's own geometry.
+   *
+   * When absent (default), the loop scrolls `window` as before — preserving
+   * all existing behaviour for non-virtualized window-scroll pages.
+   */
+  scrollContainer?: Element
+  /**
+   * Optional override for reading scroll height. When supplied, this function
+   * is called instead of `scrollContainer.scrollHeight` (or
+   * `document.documentElement.scrollHeight` for window). Useful in tests.
+   */
+  getScrollHeight?: () => number
 }
 
 /** Result returned by `harvestAccumulating`. */
@@ -159,7 +175,7 @@ export async function harvestAccumulating(
   const waitMs = opts.waitMs ?? HARVEST_CONFIG.SCROLL_WAIT_MS
   const settleZeroSteps = opts.settleZeroSteps ?? HARVEST_CONFIG.SETTLE_ZERO_STEPS
   const stepFraction = opts.stepFraction ?? HARVEST_CONFIG.STEP_FRACTION
-  const { onProgress } = opts
+  const { onProgress, scrollContainer, getScrollHeight } = opts
 
   const scrollSamples: ScrollSample[] = []
   let consecutiveZeroSteps = 0
@@ -172,12 +188,16 @@ export async function harvestAccumulating(
     const records = opts.harvestStep()
     accumulator.accumulate(records)
 
-    // Record scroll sample
+    // Record scroll sample — use container scrollHeight when available
     const childCount = records.length
-    const scrollHeight =
-      typeof document !== "undefined"
-        ? document.documentElement.scrollHeight
-        : 0
+    let scrollHeight = 0
+    if (getScrollHeight) {
+      scrollHeight = getScrollHeight()
+    } else if (scrollContainer) {
+      scrollHeight = scrollContainer.scrollHeight
+    } else if (typeof document !== "undefined") {
+      scrollHeight = document.documentElement.scrollHeight
+    }
     scrollSamples.push({ childCount, scrollHeight })
 
     // Settle check: how many new fingerprints this step?
@@ -192,8 +212,13 @@ export async function harvestAccumulating(
       consecutiveZeroSteps = 0
     }
 
-    // Scroll by stepFraction * innerHeight
-    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+    // Scroll: use inner container when provided, else window
+    if (scrollContainer) {
+      // Container-scroll path: advance scrollTop by stepFraction * clientHeight
+      const clientH = scrollContainer.clientHeight || 800
+      scrollContainer.scrollTop += Math.round(clientH * stepFraction)
+    } else if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      // Window-scroll path (unchanged behaviour)
       const step =
         (typeof window.innerHeight === "number" ? window.innerHeight : 800) *
         stepFraction

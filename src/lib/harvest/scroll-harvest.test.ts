@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * Unit tests for harvestByScroll.
+ * Unit tests for harvestByScroll and harvestAccumulating.
  *
  * Uses happy-dom for browser globals (window, document) so the scroll loop
  * can be exercised without a real browser. window.scrollTo is spied on.
@@ -8,7 +8,8 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { harvestByScroll, sleep } from "./scroll-harvest"
+import { HarvestAccumulator } from "./accumulator"
+import { harvestAccumulating, harvestByScroll, sleep } from "./scroll-harvest"
 
 const scrollToSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined)
 
@@ -88,5 +89,62 @@ describe("harvestByScroll", () => {
     const result = await harvestByScroll(countFn)
     // As long as it exits (doesn't hang) and returns a finalCount, defaults work
     expect(result.finalCount).toBe(7)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// harvestAccumulating — scrollContainer path
+// ---------------------------------------------------------------------------
+
+describe("harvestAccumulating — scrollContainer path", () => {
+  it("scrolls the container element instead of window when scrollContainer provided", async () => {
+    // Create a fake container with a spy on scrollTop setter
+    let scrollTopValue = 0
+    const container = {
+      get scrollTop() { return scrollTopValue },
+      set scrollTop(v: number) { scrollTopValue = v },
+      clientHeight: 500,
+      scrollHeight: 2000
+    } as unknown as Element
+
+    let callCount = 0
+    const records: Element[] = []
+    const acc = new HarvestAccumulator()
+
+    const result = await harvestAccumulating(acc, {
+      harvestStep: () => {
+        callCount++
+        return records
+      },
+      scrollContainer: container,
+      getScrollHeight: () => (container as unknown as { scrollHeight: number }).scrollHeight,
+      maxAttempts: 3,
+      waitMs: 0,
+      settleZeroSteps: 3
+    })
+
+    // harvestStep was called
+    expect(callCount).toBeGreaterThanOrEqual(1)
+    // container.scrollTop was advanced (not zero)
+    expect(scrollTopValue).toBeGreaterThan(0)
+    // window.scrollTo was NOT called (container path used instead)
+    expect(scrollToSpy).not.toHaveBeenCalled()
+    // result shape is correct
+    expect(result.attempts).toBeGreaterThanOrEqual(1)
+    expect(result.scrollSamples.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("falls back to window scroll when scrollContainer is absent", async () => {
+    scrollToSpy.mockClear()
+    const acc = new HarvestAccumulator()
+    let callCount = 0
+    await harvestAccumulating(acc, {
+      harvestStep: () => { callCount++; return [] },
+      maxAttempts: 2,
+      waitMs: 0,
+      settleZeroSteps: 2
+    })
+    // window.scrollTo should have been called (window path)
+    expect(scrollToSpy).toHaveBeenCalled()
   })
 })
