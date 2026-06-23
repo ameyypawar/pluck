@@ -46,25 +46,106 @@ function resolveUrl(href: string): string {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Placeholder detection (used by pickImageSrc + HarvestAccumulator upgrade)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true when `src` is empty, a data: URI, or a known 1×1 placeholder
+ * pattern. A placeholder src should be skipped in favour of a real URL, or
+ * marked as upgradeable when a real src arrives later via lazy-loading.
+ */
+export function isPlaceholderImage(src: string): boolean {
+  if (!src) return true
+  if (src.startsWith("data:")) return true
+  // 1×1 transparent/white GIF/PNG/WebP placeholders (filename must be exactly "1x1.ext")
+  if (/\/1x1\.(gif|png|webp|jpg|jpeg)(\?.*)?$/i.test(src)) return true
+  // Explicit "placeholder" in the path (e.g. /placeholder.png, /img/placeholder.gif)
+  if (/[/=]placeholder[^/]*\.(gif|png|webp|jpg|jpeg)(\?.*)?$/i.test(src)) return true
+  return false
+}
+
+/**
+ * Returns the first srcset candidate URL (the first whitespace-delimited token
+ * before an optional size descriptor). Returns "" when the srcset is empty or
+ * all candidates are data: URIs.
+ */
+function firstSrcsetUrl(srcset: string): string {
+  if (!srcset) return ""
+  // Split on commas that are NOT inside a URL (safe: srcset entries are
+  // "<url> <descriptor>, <url> <descriptor>" where URLs don't contain commas)
+  for (const entry of srcset.split(",")) {
+    const url = entry.trim().split(/\s+/)[0] ?? ""
+    if (url && !url.startsWith("data:")) return url
+  }
+  return ""
+}
+
 /**
  * Picks the best src value from an image element.
- * Prefers `data-src` (lazy-load placeholder override), then `srcset` (first
- * entry), then falls back to `src`. Skips known placeholder patterns like
- * 1×1 transparent GIFs or base64 inlines.
+ *
+ * Priority (first non-placeholder wins):
+ *   1. `data-src`        — explicit lazy-load override
+ *   2. `data-lazy-src`   — WP lazy loader
+ *   3. `data-original`   — common lazy-load pattern
+ *   4. `data-srcset`     — lazy srcset (first candidate)
+ *   5. `srcset`          — responsive srcset (first candidate)
+ *   6. `<picture> source[srcset]` ancestors — extract first srcset candidate
+ *   7. `src`             — standard img src
+ *
+ * Returns "" when all candidates are empty/placeholder so the caller (or the
+ * accumulator image-upgrade path) can recognise the absence of a real URL.
  */
 function pickImageSrc(img: HTMLImageElement): string {
-  const dataSrc = img.getAttribute("data-src")
-  if (dataSrc && !dataSrc.startsWith("data:")) return resolveUrl(dataSrc)
-
-  const srcset = img.getAttribute("srcset")
-  if (srcset) {
-    // Take the first candidate URL from the srcset list
-    const first = srcset.split(",")[0]?.trim().split(/\s+/)[0]
-    if (first && !first.startsWith("data:")) return resolveUrl(first)
+  // 1–3: data-* lazy-load single-src attrs
+  for (const attr of ["data-src", "data-lazy-src", "data-original"]) {
+    const val = img.getAttribute(attr)
+    if (val && !isPlaceholderImage(val)) return resolveUrl(val)
   }
 
+  // 4: data-srcset (lazy responsive)
+  const dataSrcset = img.getAttribute("data-srcset")
+  if (dataSrcset) {
+    const url = firstSrcsetUrl(dataSrcset)
+    if (url) return resolveUrl(url)
+  }
+
+  // 5: standard srcset
+  const srcset = img.getAttribute("srcset")
+  if (srcset) {
+    const url = firstSrcsetUrl(srcset)
+    if (url) return resolveUrl(url)
+  }
+
+  // 6: <picture> source[srcset] ancestor — walk up to find a <picture> wrapper
+  // and extract the first <source> srcset candidate. This covers modern
+  // responsive picture elements where <img> itself has no srcset.
+  let parent = img.parentElement
+  while (parent) {
+    if (parent.tagName === "PICTURE") {
+      for (const source of Array.from(parent.querySelectorAll("source"))) {
+        // Prefer data-srcset on <source> (lazy picture pattern)
+        const lazySrcset = source.getAttribute("data-srcset")
+        if (lazySrcset) {
+          const url = firstSrcsetUrl(lazySrcset)
+          if (url) return resolveUrl(url)
+        }
+        const srcsetAttr = source.getAttribute("srcset")
+        if (srcsetAttr) {
+          const url = firstSrcsetUrl(srcsetAttr)
+          if (url) return resolveUrl(url)
+        }
+      }
+      break // found <picture>, no need to go higher
+    }
+    // Stop at non-inline elements that can't be picture ancestors
+    if (!["A", "SPAN", "DIV", "FIGURE", "PICTURE"].includes(parent.tagName)) break
+    parent = parent.parentElement
+  }
+
+  // 7: standard src
   const src = img.getAttribute("src")
-  if (src && !src.startsWith("data:")) return resolveUrl(src)
+  if (src && !isPlaceholderImage(src)) return resolveUrl(src)
 
   return ""
 }

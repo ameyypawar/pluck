@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest"
 
 import { loadFixture } from "~src/lib/__fixtures__/load-fixture"
 import { detectRecords } from "../detection/detect-records"
-import { extractRow } from "./extract-fields"
+import { extractRow, isPlaceholderImage } from "./extract-fields"
 import { buildTable } from "./infer-columns"
 
 // ---------------------------------------------------------------------------
@@ -439,6 +439,111 @@ describe("no-regression: usd-store", () => {
       }
     }
     expect(t.columns.find((c) => c.key === "bought")).toBeDefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Group B: pickImageSrc — data-srcset, <picture>, placeholder→"" behaviour
+// ---------------------------------------------------------------------------
+
+describe("pickImageSrc — data-srcset yields real URL", () => {
+  it("prefers data-srcset over placeholder src", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div><img data-srcset="https://cdn.example.com/p/1.jpg 1x, https://cdn.example.com/p/1@2x.jpg 2x"
+                src="data:image/gif;base64,R0lGODlh" /></div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    expect(row["image"]).toBe("https://cdn.example.com/p/1.jpg")
+  })
+})
+
+describe("pickImageSrc — <picture> source srcset", () => {
+  it("extracts first srcset candidate from <picture><source> when img has no src", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div>
+        <picture>
+          <source srcset="https://cdn.example.com/webp/item.webp" type="image/webp" />
+          <img src="" alt="Product Alpha Deluxe Edition 500ml" />
+        </picture>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    expect(row["image"]).toBe("https://cdn.example.com/webp/item.webp")
+  })
+
+  it("extracts data-srcset from <picture><source> (lazy picture pattern)", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div>
+        <picture>
+          <source data-srcset="https://cdn.example.com/lazy/item.jpg 400w" type="image/jpeg" />
+          <img src="data:image/gif;base64,R0lGODlh" alt="Lazy Product Name" />
+        </picture>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    expect(row["image"]).toBe("https://cdn.example.com/lazy/item.jpg")
+  })
+})
+
+describe("pickImageSrc — placeholder → empty string", () => {
+  it("returns no image field when img has only a data: src and no real fallback", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div>
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" />
+        <span>Product name here for detection</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    // No real image URL available — image key should be absent or empty
+    expect(row["image"] ?? "").toBe("")
+  })
+
+  it("returns no image field for 1x1 placeholder URL", () => {
+    const doc = new DOMParser().parseFromString(
+      `<div>
+        <img src="https://static.example.com/1x1.gif" />
+        <span>Some product title text</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    expect(row["image"] ?? "").toBe("")
+  })
+})
+
+describe("isPlaceholderImage", () => {
+  it("returns true for empty string", () => {
+    expect(isPlaceholderImage("")).toBe(true)
+  })
+
+  it("returns true for data: URI", () => {
+    expect(isPlaceholderImage("data:image/gif;base64,R0lGODlh")).toBe(true)
+  })
+
+  it("returns true for 1x1.gif URL", () => {
+    expect(isPlaceholderImage("https://static.example.com/1x1.gif")).toBe(true)
+  })
+
+  it("returns true for /placeholder.png", () => {
+    expect(isPlaceholderImage("https://static.example.com/placeholder.png")).toBe(true)
+  })
+
+  it("returns false for a real image URL", () => {
+    expect(isPlaceholderImage("https://cdn.example.com/products/img-001.jpg")).toBe(false)
+  })
+
+  it("returns false for a CDN URL that contains '1x1' in path but is a real image", () => {
+    // e.g. /sets/1x1-abc.jpg — NOT a 1x1 placeholder (different pattern)
+    expect(isPlaceholderImage("https://cdn.example.com/sets/1x1-abc.jpg")).toBe(false)
   })
 })
 

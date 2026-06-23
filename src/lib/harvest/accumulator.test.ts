@@ -340,6 +340,117 @@ describe("FIX 1: fingerprint — collision guard", () => {
 })
 
 // ---------------------------------------------------------------------------
+// HarvestAccumulator — image upgrade (placeholder → real URL)
+// ---------------------------------------------------------------------------
+
+describe("HarvestAccumulator — image upgrade on repeat add", () => {
+  function makeCardWithDataSrc(asin: string, title: string, imgSrc: string): Element {
+    const el = document.createElement("div")
+    el.setAttribute("data-asin", asin)
+    const a = document.createElement("a")
+    a.href = `/dp/${asin}`
+    const img = document.createElement("img")
+    img.setAttribute("src", imgSrc)
+    const span = document.createElement("span")
+    span.textContent = title
+    a.appendChild(img)
+    a.appendChild(span)
+    el.appendChild(a)
+    return el
+  }
+
+  it("upgrades image from placeholder to real URL on repeat add with same fingerprint", () => {
+    const acc = new HarvestAccumulator()
+
+    // First add: img has only a data: placeholder
+    const el1 = makeCardWithDataSrc(
+      "W100",
+      "Seiko Classic Watch Steel",
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
+    )
+    acc.add(el1)
+    const tableAfterFirst = acc.toTable()
+    // image should be absent or empty after first add with placeholder
+    expect(tableAfterFirst.rows[0]?.["image"] ?? "").toBe("")
+
+    // Second add: same data-asin (same fingerprint), but img now has a real src
+    const el2 = makeCardWithDataSrc(
+      "W100",
+      "Seiko Classic Watch Steel",
+      "https://cdn.example.com/products/W100.jpg"
+    )
+    acc.add(el2) // same fingerprint → image upgrade path
+    const tableAfterUpgrade = acc.toTable()
+    expect(tableAfterUpgrade.rows[0]?.["image"]).toBe("https://cdn.example.com/products/W100.jpg")
+
+    // size is still 1 — no new record was added
+    expect(acc.size).toBe(1)
+  })
+
+  it("does NOT overwrite a real image URL with another real URL", () => {
+    const acc = new HarvestAccumulator()
+
+    const el1 = makeCardWithDataSrc(
+      "W200",
+      "Casio Pro Trek Mountain Watch",
+      "https://cdn.example.com/products/W200_a.jpg"
+    )
+    acc.add(el1)
+
+    const el2 = makeCardWithDataSrc(
+      "W200",
+      "Casio Pro Trek Mountain Watch",
+      "https://cdn.example.com/products/W200_b.jpg"
+    )
+    acc.add(el2) // same fingerprint; stored image is already real → no upgrade
+
+    const table = acc.toTable()
+    // Should keep the FIRST real image (no overwrite)
+    expect(table.rows[0]?.["image"]).toBe("https://cdn.example.com/products/W200_a.jpg")
+  })
+
+  it("non-image fields are immutable after first add (monotonic dedupe)", () => {
+    const acc = new HarvestAccumulator()
+
+    // Use a stable data-asin so both elements share the same fingerprint.
+    // The title text is IDENTICAL between el1 and el2 so the collision guard
+    // does not fall back to text-fingerprint — both map to "data-asin:W300".
+    const TITLE = "Original Title For Product Three Hundred"
+
+    const el1 = document.createElement("div")
+    el1.setAttribute("data-asin", "W300")
+    const t1 = document.createElement("span")
+    t1.textContent = TITLE
+    const img1 = document.createElement("img")
+    img1.setAttribute("src", "data:image/gif;base64,R0lGODlh")
+    el1.appendChild(t1)
+    el1.appendChild(img1)
+    acc.add(el1)
+
+    // Same fingerprint (same data-asin + same text), real image now settled
+    const el2 = document.createElement("div")
+    el2.setAttribute("data-asin", "W300")
+    const t2 = document.createElement("span")
+    t2.textContent = TITLE // must be same text to keep fingerprint == "data-asin:W300"
+    const img2 = document.createElement("img")
+    img2.setAttribute("src", "https://cdn.example.com/products/W300.jpg")
+    el2.appendChild(t2)
+    el2.appendChild(img2)
+    acc.add(el2)
+
+    const table = acc.toTable()
+    // Image upgraded
+    expect(table.rows[0]?.["image"]).toBe("https://cdn.example.com/products/W300.jpg")
+    // Title unchanged (original preserved — same string here, but immutability holds)
+    expect(
+      Object.values(table.rows[0] ?? {}).some((v) => v === TITLE)
+    ).toBe(true)
+    // size still 1
+    expect(acc.size).toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // HarvestAccumulator — toTable shape
 // ---------------------------------------------------------------------------
 

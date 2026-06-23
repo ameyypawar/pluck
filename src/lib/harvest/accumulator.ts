@@ -14,9 +14,17 @@
  */
 
 import { HARVEST_CONFIG } from "~src/constants/config"
-import { extractRow } from "~src/lib/extraction/extract-fields"
+import { extractRow, isPlaceholderImage } from "~src/lib/extraction/extract-fields"
 import { inferColumns } from "~src/lib/extraction/infer-columns"
 import type { ExtractionTable, ExtractedRow } from "~src/lib/extraction/types"
+
+/**
+ * When true, `add()` will upgrade the `image` field of an already-stored row
+ * when the stored image is empty/placeholder AND the new extraction yields a
+ * real (non-placeholder) URL. Only the image field is touched; all other fields
+ * are immutable once stored (monotonic dedupe invariant preserved).
+ */
+const IMAGE_UPGRADE = true
 
 // ---------------------------------------------------------------------------
 // Fingerprint
@@ -112,11 +120,28 @@ export class HarvestAccumulator {
 
   /**
    * Adds a single record element to the accumulator (extract-while-mounted).
-   * Idempotent: calling with the same fingerprint multiple times is a no-op.
+   *
+   * On first insertion: extracts and stores the row.
+   * On repeat insertion with the same fingerprint: normally a no-op, BUT when
+   * IMAGE_UPGRADE is enabled and the stored row's image field is empty/placeholder
+   * while the new extraction yields a real URL, upgrades only the image field.
+   * All other fields remain immutable (monotonic dedupe invariant preserved).
    */
   add(record: Element): void {
     const fp = fingerprint(record, HARVEST_CONFIG.STABLE_ID_ATTRS, this.idAttrTextMap)
-    if (this.store.has(fp)) return
+    if (this.store.has(fp)) {
+      // Possible image upgrade: the element may now have a real src settled
+      if (IMAGE_UPGRADE) {
+        const stored = this.store.get(fp)!
+        if (isPlaceholderImage(stored["image"] ?? "")) {
+          const fresh = extractRow(record)
+          if (!isPlaceholderImage(fresh["image"] ?? "")) {
+            stored["image"] = fresh["image"]
+          }
+        }
+      }
+      return
+    }
     this.store.set(fp, extractRow(record))
   }
 
