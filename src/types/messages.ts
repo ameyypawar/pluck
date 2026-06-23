@@ -110,19 +110,30 @@ export interface HarvestAndExtractRequest {
 
 export interface HarvestAndExtractResponse {
   table: ExtractionTable
-  /** Number of scroll attempts performed (0 when `scroll` was false). */
+  /**
+   * Number of scroll *steps* performed (0 when `scroll` was false).
+   * This is the loop iteration count, NOT the number of rows captured.
+   * The actual harvested row count is `table.rows.length`.
+   */
   harvested: number
   /**
    * True when the content script detected a virtualised list pattern
    * (position:absolute/transform:translateY rows, or stable row count with
    * very large scrollHeight). The panel should warn the user that only
    * on-screen rows were captured.
+   *
+   * Not set when `virtualizationState === "appending"` (lazy-append lists
+   * where the accumulator captures all rows — no warning needed).
    */
   virtualList?: boolean
   /**
    * Three-state virtualization classification from the accumulating harvest.
-   * "replacing" → virtual/windowed renderer; "appending" → lazy-load append;
-   * "static" → finite static list. Absent for non-scroll harvests.
+   *   "replacing" → true virtual/windowed renderer (rows replace on scroll;
+   *                  only a window of rows is in the DOM at once).
+   *   "appending" → lazy-load append (rows are added but not removed;
+   *                  accumulator captures everything — full export achieved).
+   *   "static"    → finite static list (no scroll-based loading).
+   * Absent for non-scroll harvests.
    */
   virtualizationState?: VirtualizationState
 }

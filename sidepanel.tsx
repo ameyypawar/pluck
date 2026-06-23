@@ -259,7 +259,10 @@ export default function SidePanel() {
         return
       }
 
-      if (data.virtualList) {
+      // Show virtual-list warning only when the renderer is replacing
+      // (true windowed/virtual list). When "appending" the accumulator captured
+      // all rows — no warning needed.
+      if (data.virtualList && data.virtualizationState !== "appending") {
         setVirtualListWarning(true)
       }
 
