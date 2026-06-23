@@ -258,7 +258,14 @@ chrome.runtime.onMessage.addListener(
           // ---------------------------------------------------------------
           const initialCandidate = lastDetection?.candidates[idx]
           const boundContainer: Element | null = initialCandidate?.container ?? null
-          const candidateSig: string = initialCandidate?.signature ?? ""
+          // Derive the match key from the LIVE first record using coreSignatureOf
+          // (sorted+deduped children) — the same format used by the MutationObserver
+          // and per-step harvestStep query below. The stored .signature is now also
+          // canonicalized (makeCandidate step 2), but deriving from the live record
+          // is belt-and-suspenders correct and handles any marker-suffix candidates.
+          const candidateSig: string = initialCandidate?.records[0]
+            ? coreSignatureOf(initialCandidate.records[0])
+            : ""
 
           // ---------------------------------------------------------------
           // (2) DETECT SCROLL SURFACE
@@ -351,9 +358,14 @@ chrome.runtime.onMessage.addListener(
               const reDetected = detectRecords(document.body)
               lastDetection = reDetected
               for (const c of reDetected.candidates) enrichCandidate(c)
-              // Find the candidate whose container matches by signature
+              // Find the candidate whose first record matches by canonical sig.
+              // Compare canonical-on-both-sides: coreSignatureOf(c.records[0])
+              // handles both normal candidates (stored sig already canonical after
+              // makeCandidate step) and marker-suffix candidates whose stored sig
+              // includes a "[..." key that candidateSig (derived from live record)
+              // does not carry.
               const recovered = reDetected.candidates.find(
-                (c) => c.signature === candidateSig
+                (c) => c.records[0] && coreSignatureOf(c.records[0]) === candidateSig
               )
               if (recovered) {
                 resolvedContainer = recovered.container
