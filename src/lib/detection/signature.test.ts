@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import {
   childTagMultiset,
   childTagSignature,
+  coreSignatureOf,
   groupSiblingsBySignature,
   groupSiblingsByTolerantSignature,
   tagSignature
@@ -116,6 +117,66 @@ describe("groupSiblingsBySignature", () => {
     expect(groups.size).toBe(2)
     expect(groups.get("A|")).toHaveLength(2)
     expect(groups.get("SPAN|")).toHaveLength(3)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// coreSignatureOf — pin test: must equal the format used in detect-records.ts
+// ---------------------------------------------------------------------------
+
+describe("coreSignatureOf", () => {
+  it("returns TAGNAME|sorted-deduped-children", () => {
+    const doc = new DOMParser().parseFromString(
+      "<div><span></span><a></a><span></span><img></div>",
+      "text/html"
+    )
+    const div = doc.querySelector("div")!
+    // children: SPAN, A, SPAN, IMG → deduplicated + sorted: A, IMG, SPAN
+    expect(coreSignatureOf(div)).toBe("DIV|A,IMG,SPAN")
+  })
+
+  it("sorts children alphabetically (insertion-order independent)", () => {
+    const doc1 = new DOMParser().parseFromString(
+      "<li><img /><span>x</span><a href='#'>y</a></li>",
+      "text/html"
+    )
+    const doc2 = new DOMParser().parseFromString(
+      "<li><a href='#'>y</a><span>x</span><img /></li>",
+      "text/html"
+    )
+    const li1 = doc1.querySelector("li")!
+    const li2 = doc2.querySelector("li")!
+    expect(coreSignatureOf(li1)).toBe(coreSignatureOf(li2))
+    expect(coreSignatureOf(li1)).toBe("LI|A,IMG,SPAN")
+  })
+
+  it("deduplicates repeated child tags", () => {
+    const doc = new DOMParser().parseFromString(
+      "<ul><li>a</li><li>b</li><li>c</li></ul>",
+      "text/html"
+    )
+    const ul = doc.querySelector("ul")!
+    // Three LI children → Set{"LI"} → "UL|LI"
+    expect(coreSignatureOf(ul)).toBe("UL|LI")
+  })
+
+  it("returns TAGNAME| for leaf elements (no children)", () => {
+    const doc = new DOMParser().parseFromString("<span>text</span>", "text/html")
+    const span = doc.querySelector("span")!
+    expect(coreSignatureOf(span)).toBe("SPAN|")
+  })
+
+  it("matches the coreSig format used in detect-records global-pass (sortedJoin)", () => {
+    // DIV with children A, IMG, DIV (in that order) — same as detect-records coreSig
+    const doc = new DOMParser().parseFromString(
+      "<div><a href='#'></a><img /><div class='price'></div></div>",
+      "text/html"
+    )
+    const div = doc.querySelector("div")!
+    // detect-records builds: `${tagName}|${Array.from(coreSet).sort().join(",")}`
+    // coreSet is intersection of all member tagSets — for a single element it's just childTagMultiset
+    // childTagMultiset = Set{"A","IMG","DIV"} → sorted → A,DIV,IMG
+    expect(coreSignatureOf(div)).toBe("DIV|A,DIV,IMG")
   })
 })
 

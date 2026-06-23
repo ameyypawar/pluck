@@ -13,6 +13,7 @@ import { isWithinSkipped, prefilter } from "./dom-prefilter"
 import { compositeScore, fieldRichness, hasBackgroundImage } from "./score-signals"
 import {
   childTagMultiset,
+  coreSignatureOf,
   groupSiblingsBySignature,
   groupSiblingsByTolerantSignature
 } from "./signature"
@@ -94,15 +95,11 @@ function makeCandidate(
  * Returns the "core signature" of an element: its own tag name plus a sorted,
  * deduplicated set of its direct children's tag names.
  *
- * Example: DIV with children A, IMG, SPAN, SPAN → "DIV|A,IMG,SPAN"
- *
- * Using a set (not an ordered list) means that cross-row cards with the same
- * tag composition hash identically regardless of child ordering or row/depth.
- * Reuses childTagMultiset from signature.ts.
+ * Delegates to `coreSignatureOf` from signature.ts — single source of truth
+ * shared with the MutationObserver in list-detector.ts.
  */
 function coreSignature(el: Element): string {
-  const tags = [...childTagMultiset(el).keys()].sort().join(",")
-  return `${el.tagName}|${tags}`
+  return coreSignatureOf(el)
 }
 
 /**

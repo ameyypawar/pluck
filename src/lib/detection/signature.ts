@@ -62,6 +62,33 @@ export function groupSiblingsBySignature(
 // Tolerant sibling grouping (Lever A)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Core signature (single source of truth for observer + detection)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the "core signature" of an element: its own tag name, a pipe, and
+ * a sorted+deduped comma-joined list of its direct children's tag names.
+ *
+ * Format: `TAGNAME|CHILD1,CHILD2,...`  (children sorted A-Z, no duplicates)
+ * Example: `<div><a><img><span><span></div>` → "DIV|A,IMG,SPAN"
+ *
+ * This is the canonical format used by the global clustering pass in
+ * detect-records.ts (`coreSig`) AND by the MutationObserver in
+ * list-detector.ts. Both must use this function so they match identically.
+ *
+ * Reuses `childTagMultiset` (de-duplicated Set) so the sort is over a Set
+ * of unique tag names, giving a stable, insertion-order-independent result.
+ */
+export function coreSignatureOf(el: Element): string {
+  const tags = Array.from(childTagMultiset(el)).sort().join(",")
+  return `${el.tagName}|${tags}`
+}
+
+// ---------------------------------------------------------------------------
+// Tolerant sibling grouping (Lever A)
+// ---------------------------------------------------------------------------
+
 /**
  * Returns a Set of the direct children's tag names (de-duplicated).
  * Used for Jaccard similarity over tag presence, not exact ordered sequence.
