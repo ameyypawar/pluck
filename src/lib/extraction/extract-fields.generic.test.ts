@@ -548,6 +548,50 @@ describe("isPlaceholderImage", () => {
 })
 
 // ---------------------------------------------------------------------------
+// pickImageSrc — currentSrc (painted lazy image, real-browser path)
+//
+// NOTE: happy-dom does not simulate browser lazy-loading, so `img.currentSrc`
+// is not settable/readable as a real URL via DOMParser in this environment.
+// The defensive-read path (currentSrc ?? "") is exercised below to confirm it
+// does not throw and does not regress the existing srcset/data-src paths.
+// The actual in-view export fix (placeholder src + real currentSrc → real URL)
+// is covered by the e2e harness against real Chromium where lazy images paint.
+// ---------------------------------------------------------------------------
+
+describe("pickImageSrc — currentSrc defensive read does not throw", () => {
+  it("img with placeholder src and data-srcset: data-srcset still wins (no throw)", () => {
+    // Verifies the currentSrc guard does not break the existing data-srcset path.
+    const doc = new DOMParser().parseFromString(
+      `<div><img data-srcset="https://cdn.example.com/p/lazy.jpg 1x"
+                src="data:image/gif;base64,R0lGODlh" /></div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    const row = extractRow(card)
+    // data-srcset must still win; no throw from reading currentSrc
+    expect(row["image"]).toBe("https://cdn.example.com/p/lazy.jpg")
+  })
+
+  it("img with placeholder src and no real attrs: image absent or empty (no throw)", () => {
+    // currentSrc is "" / undefined in happy-dom — must not throw, must not
+    // accidentally return a placeholder.
+    const doc = new DOMParser().parseFromString(
+      `<div>
+        <img src="data:image/gif;base64,R0lGODlh" />
+        <span>Some product title text for detection</span>
+      </div>`,
+      "text/html"
+    )
+    const card = doc.body.firstElementChild!
+    let row: Record<string, string> | undefined
+    expect(() => {
+      row = extractRow(card)
+    }).not.toThrow()
+    expect(row!["image"] ?? "").toBe("")
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Global column-count sanity (all fixtures <= 12 columns)
 // ---------------------------------------------------------------------------
 

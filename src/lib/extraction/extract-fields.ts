@@ -91,7 +91,8 @@ function firstSrcsetUrl(srcset: string): string {
  *   4. `data-srcset`     — lazy srcset (first candidate)
  *   5. `srcset`          — responsive srcset (first candidate)
  *   6. `<picture> source[srcset]` ancestors — extract first srcset candidate
- *   7. `src`             — standard img src
+ *   7. `currentSrc`      — browser-resolved URL for painted lazy images
+ *   8. `src`             — standard img src
  *
  * Returns "" when all candidates are empty/placeholder so the caller (or the
  * accumulator image-upgrade path) can recognise the absence of a real URL.
@@ -143,7 +144,12 @@ function pickImageSrc(img: HTMLImageElement): string {
     parent = parent.parentElement
   }
 
-  // 7: standard src
+  // 7: currentSrc — browser-resolved URL populated for painted lazy images.
+  // Defensive read: happy-dom may not populate it; guard against undefined/empty.
+  const cur = (img as HTMLImageElement).currentSrc ?? ""
+  if (cur && !isPlaceholderImage(cur)) return resolveUrl(cur)
+
+  // 8: standard src
   const src = img.getAttribute("src")
   if (src && !isPlaceholderImage(src)) return resolveUrl(src)
 
